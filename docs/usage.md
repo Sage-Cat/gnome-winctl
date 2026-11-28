@@ -115,7 +115,9 @@ Override-redirect, desktop and dock surfaces are excluded. Each entry has `id`,
 `pid`, `type` (`dialog`, `modal_dialog`, `utility`, `normal`, ...), `workspace`
 (index or `null`), `sticky`, `transient_for`, `title`, `wm_class`, `client_type`
 and `close_blocker`. Each workspace in `workspaces` lists the non-sticky ones as
-`blockers` (IDs); `blocking_windows` keeps their count.
+`blockers` (IDs); `blocking_windows` keeps their count. Desktop Icons NG windows
+(marked `customJS_ding`) stay listed with `desktop_icons: true` but are never
+counted as blockers, because Mutter moves them when a workspace is removed.
 
 ### Refusals and exit codes
 

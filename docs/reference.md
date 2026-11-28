@@ -129,7 +129,8 @@ excluding override-redirect, desktop and dock surfaces, with `id`, `pid`, `type`
 (lowercase Meta window type), `workspace` (index or null), `sticky`,
 `transient_for`, `title`, `wm_class`, `client_type` and `close_blocker`. Each
 workspace gains `blockers`, the IDs of its non-sticky entries, matching
-`blocking_windows`.
+`blocking_windows`. Desktop Icons NG windows carry `desktop_icons: true` and are
+excluded from `blockers`, `blocking_windows`, named close and removal checks.
 
 ### Workspace editing
 
