@@ -91,6 +91,84 @@ to confirm the window disappeared and let the application handle save prompts.
 0. A refusal returns `reason` and `message` with code 1, while input and service
 errors return code 2.
 
+### Close an X11 window
+
+`windows` reports `client_type` as `wayland` or `x11`. An X11 window has
+`close_blocker: unsupported_client`, because Mutter can fall back to killing an
+X11 client that ignores the close request. Add `--allow-x11` to accept that risk
+for one call; this requires the `close_x11_window` capability:
+
+```sh
+gnome-winctl close 42 --workspace 1 --pid 1234 --epoch ENABLE_EPOCH \
+  --workspace-name=NAME --allow-x11 --json
+```
+
+All other checks still apply, and the result format is unchanged. Without the
+flag, X11 windows are still refused.
+
+### Windows the main list omits
+
+`windows` lists only normal windows that have a compositor actor. Other windows
+managed by Mutter (dialogs, utilities, windows without an actor) appear in
+`other_windows` of `state --json`, or with `gnome-winctl other-windows --json`.
+Override-redirect, desktop and dock surfaces are excluded. Each entry has `id`,
+`pid`, `type` (`dialog`, `modal_dialog`, `utility`, `normal`, ...), `workspace`
+(index or `null`), `sticky`, `transient_for`, `title`, `wm_class`, `client_type`
+and `close_blocker`. Each workspace in `workspaces` lists the non-sticky ones as
+`blockers` (IDs); `blocking_windows` keeps their count.
+
+### Refusals and exit codes
+
+`close`, `workspace-remove` and `workspace-insert` print their receipt as JSON on
+stdout, even when refused, and exit with code 1 for `refused`. Read stdout when
+the exit code is 1; it holds `status`, `reason`, `message` and `ok: false`.
+Usage and service errors exit with code 2.
+
+### Close a window with transient children
+
+Each window in `windows` reports `transient_for`: the ID of its parent window,
+or `null` (the parent's ID is given even when it is not in the list). A window
+with transient children, or a transient window itself, is refused with
+`transient`. With the `close_transient` capability, `--allow-transient` accepts
+closing the family:
+
+```sh
+gnome-winctl close 42 --workspace 1 --pid 1234 --epoch ENABLE_EPOCH \
+  --workspace-name=NAME --allow-transient --json
+```
+
+The Shell checks every member first, then sends `delete` to the descendants from
+the deepest one up and finally to the window itself, in one call. The receipt
+adds `closed`, the IDs in that order. A transient window alone is closed directly.
+Sticky, override-redirect, non-closable and PID checks still apply to each
+member, and an X11 member also needs `--allow-x11`. One refused member refuses
+the whole call before any delete. Dialog-type windows remain unsupported.
+
+## Add or remove a named workspace
+
+With the `edit_workspaces` capability, a static workspace can be inserted or
+removed together with its name in `workspace-names`. Use the `enable_epoch` from
+a current `state --json` response:
+
+```sh
+gnome-winctl workspace-remove --index 1 --epoch ENABLE_EPOCH --workspace-name=NAME
+gnome-winctl workspace-insert --index 1 --epoch ENABLE_EPOCH --workspace-name=NAME
+```
+
+Both return `removed` or `inserted` with the resulting `workspaces` (`index` and
+`name`), or `refused` with a `reason` and exit code 1. Removal is refused for
+dynamic workspaces, a locked screen, a stale epoch, a name that is not unique at
+that index, the last workspace, and a workspace holding any window other than
+sticky, override-redirect, desktop or dock surfaces. Insertion is refused for a
+name that already exists (compared ignoring case) or an index outside `0..N`
+(`N` is the current count). Both are refused with `placements_pending` while a
+placement request or window reservation is still active; wait for it or cancel
+it, then retry. Deferred placements (for example a window waiting for a missing
+monitor) are kept and follow their named workspace; only removing the workspace
+they target is refused.
+Windows on other workspaces stay on their own workspaces, so later indices
+shift. `num-workspaces` always matches the new count.
+
 ## Reserve placement for a new window
 
 Before launching an application, register a reservation with `expect`. Use an

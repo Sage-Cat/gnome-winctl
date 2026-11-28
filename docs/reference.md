@@ -99,7 +99,16 @@ client decides how to handle it, including whether to present a save dialog.
 Sibling windows in the same process can remain open. The service refuses
 sticky windows, transients, parents with transient children, locked sessions,
 and clients outside native Wayland. Mutter's XWayland close can fall back to
-disconnecting a client that lacks `WM_DELETE_WINDOW`.
+disconnecting a client that lacks `WM_DELETE_WINDOW`. With the `close_x11_window`
+capability, the identity may carry boolean `allow_x11: true`; an X11 window with
+no other blocker is then closed like a Wayland one. Listed windows report
+`client_type` (`wayland` or `x11`); `close_blocker` still reports
+`unsupported_client` for X11. With the `close_transient` capability, boolean
+`allow_transient: true` closes the window together with its transient
+descendants: every member is checked first (X11 members also need `allow_x11`),
+then `delete` goes to each descendant deepest first and finally to the window,
+in one callback. The `requested` receipt adds `closed` with those IDs. Listed
+windows report `transient_for`, the parent window ID or null.
 
 The JSON receipt contains `status` with one of `requested`, `absent`, or
 `refused`. Refusals include a `reason` code and `message` for diagnostics.
@@ -112,6 +121,38 @@ windows missing from the normal window list, including dialogs, and excludes
 desktop, dock, sticky and override-redirect surfaces. Named close rechecks this
 count before sending the event. Listed windows report `sticky` and `close_blocker`,
 whose value is a refusal code or null when the window itself is eligible.
+
+### Windows outside the main list
+
+`GetState` adds `other_windows` for managed windows that are not in `windows`,
+excluding override-redirect, desktop and dock surfaces, with `id`, `pid`, `type`
+(lowercase Meta window type), `workspace` (index or null), `sticky`,
+`transient_for`, `title`, `wm_class`, `client_type` and `close_blocker`. Each
+workspace gains `blockers`, the IDs of its non-sticky entries, matching
+`blocking_windows`.
+
+### Workspace editing
+
+The `edit_workspaces` capability adds `RemoveWorkspace` and `InsertWorkspace`.
+Each takes a JSON object with integer `index`, string `epoch` and string
+`workspace_name`, and returns `{status: removed|inserted, workspaces: [{index,
+name}]}` or a `refused` receipt with `reason` and `message`. Both require static
+workspaces and an unlocked screen. Removal needs the name to be unique and at
+`index`, no windows except sticky, override-redirect, desktop and dock ones
+(listed windows count), and at least two workspaces. Insertion needs a name that differs from every
+existing one ignoring case, and `index` in `[0, n]`. Both are refused with
+`placements_pending` while any active placement request or window reservation
+exists, because those hold numeric workspace indices for a bounded time. A
+deferred placement has no deadline, so an edit shifts its stored workspace
+indices instead (removal lowers indices above the removed one, insertion raises
+indices at or above the new one); removal is refused with `placements_pending`
+only when a deferred placement targets the removed workspace itself.
+
+Each call runs in one Shell callback. The workspace manager change is made first
+(`remove_workspace`, or `append_new_workspace` then `reorder_workspace`), then
+`workspace-names` and `num-workspaces` are written to match, so no request can
+observe a state in between. Mutter does not add or remove workspaces itself in
+static mode, and reordering keeps each window on its workspace object.
 
 The project was independently implemented against Mutter's window APIs. The
 Window Calls extension was used as a behavioral reference for the established
