@@ -216,8 +216,14 @@ function closeRefused(reason) {
     return JSON.stringify({status: 'refused', reason, message: CLOSE_REFUSALS[reason]});
 }
 
+// Desktop Icons NG marks its per-monitor windows; Mutter simply moves them when
+// a workspace is removed, so they hold nothing.
+function isDesktopIcons(window) {
+    return Boolean(window.customJS_ding);
+}
+
 function blockingWindows(workspace, windows, listed) {
-    return windows.filter(window => !listed.has(window) && !window.is_override_redirect() &&
+    return windows.filter(window => !listed.has(window) && !isDesktopIcons(window) && !window.is_override_redirect() &&
         !window.is_on_all_workspaces() && window.get_workspace() === workspace &&
         ![Meta.WindowType.DESKTOP, Meta.WindowType.DOCK].includes(window.get_window_type()));
 }
@@ -1675,6 +1681,7 @@ export default class GnomeWinCtlExtension extends Extension {
                 title: window.get_title() ?? '',
                 wm_class: window.get_wm_class?.() ?? '',
                 client_type: window.get_client_type() === Meta.WindowClientType.WAYLAND ? 'wayland' : 'x11',
+                desktop_icons: isDesktopIcons(window),
                 close_blocker: closeBlocker(window, parents),
             }));
     }

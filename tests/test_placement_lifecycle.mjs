@@ -264,7 +264,7 @@ test('other_windows lists managed windows missing from the main list and workspa
         [dialog.id, 'dialog'], [utility.id, 'utility'], [modal.id, 'modal_dialog'], [actorless.id, 'normal']]);
     assert.deepEqual(state.other_windows[0], {
         id: dialog.id, pid: 123, type: 'dialog', workspace: 1, sticky: false, transient_for: f.window.id,
-        title: 'Prefs', wm_class: 'app', client_type: 'wayland', close_blocker: 'unsupported_window'});
+        title: 'Prefs', wm_class: 'app', client_type: 'wayland', desktop_icons: false, close_blocker: 'unsupported_window'});
     assert.deepEqual([state.other_windows[1].sticky, state.other_windows[1].client_type,
         state.other_windows[1].close_blocker], [true, 'x11', 'unsupported_window']);
     assert.equal(state.other_windows[3].close_blocker, null);
@@ -272,6 +272,30 @@ test('other_windows lists managed windows missing from the main list and workspa
     // Sticky windows are listed but are not blockers; the count stays for compatibility.
     assert.deepEqual(state.workspaces.map(workspace => [workspace.blocking_windows, workspace.blockers]), [
         [1, [actorless.id]], [2, [dialog.id, modal.id]]]);
+});
+
+test('desktop icon windows are listed as such but never block a workspace', () => {
+    const f = editFixture();
+    const icons = f.windowAt(1, {customJS_ding: {}, wmClass: 'gjs', title: 'Desktop Icons 1'}, false);
+    let state = JSON.parse(f.extension.GetState());
+    assert.deepEqual(state.workspaces.map(workspace => [workspace.blocking_windows, workspace.blockers]),
+        [[0, []], [0, []], [0, []]]);
+    const entry = state.other_windows.find(window => window.id === icons.id);
+    assert.equal(entry.desktop_icons, true);
+    assert.equal(entry.wm_class, 'gjs');
+    // Named close and removal treat the workspace as empty.
+    const listed = f.windowAt(1);
+    assert.equal(f.close({id: listed.id, workspace: 1, workspace_name: 'Two'}).status, 'requested');
+    f.windows.splice(f.windows.indexOf(listed), 1);
+    assert.equal(f.call('RemoveWorkspace', {index: 1, workspace_name: 'Two'}).status, 'removed');
+    // An unmarked non-NORMAL window still blocks, and is not flagged.
+    const dialog = f.windowAt(1, {type: f.types.DIALOG});
+    state = JSON.parse(f.extension.GetState());
+    assert.deepEqual(state.workspaces[1].blockers, [dialog.id]);
+    assert.equal(state.other_windows.find(window => window.id === dialog.id).desktop_icons, false);
+    assert.equal(f.call('RemoveWorkspace', {index: 1, workspace_name: 'Three'}).reason, 'workspace_blocked');
+    const late = f.windowAt(1);
+    assert.equal(f.close({id: late.id, workspace: 1, workspace_name: 'Three'}).reason, 'workspace_blocked');
 });
 
 test('window list reports the client type and capabilities advertise the new operations', () => {
@@ -308,7 +332,7 @@ function editFixture(names = ['One', 'Two', 'Three']) {
         get_strv: () => [...settings.names], set_strv: (_key, value) => { settings.log.push('names'); settings.names = [...value]; },
         get_int: () => settings.num, set_int: (_key, value) => { settings.log.push('num'); settings.num = value; },
     };
-    const windowAt = (index, properties = {}) => f.windowOn(0, {workspace: list[index], ...properties});
+    const windowAt = (index, properties = {}, listed = true) => f.windowOn(0, {workspace: list[index], ...properties}, listed);
     const call = (method, patch = {}) => JSON.parse(f.extension[method](JSON.stringify({epoch: 'epoch-one', ...patch})));
     return {...f, settings, list, windowAt, call};
 }
