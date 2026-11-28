@@ -15,7 +15,23 @@
     <method name="ListWorkspaces">
       <arg type="s" direction="out" name="workspaces"/>
     </method>
+    <!-- CloseWindow takes {id, workspace, pid, epoch} and optional workspace_name,
+         allow_x11 (close X11 clients) and allow_transient (close transient
+         descendants first). A requested receipt lists closed ids with allow_transient. -->
     <method name="CloseWindow">
+      <arg type="s" direction="in" name="identity"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
+    <!-- RemoveWorkspace and InsertWorkspace take {index, epoch, workspace_name}.
+         Refusals use reason codes, including placements_pending while a placement
+         request or window reservation is active or a deferred placement targets the
+         removed workspace (other deferred placements are re-indexed),
+         and workspace_exists for a case-insensitive duplicate name. -->
+    <method name="RemoveWorkspace">
+      <arg type="s" direction="in" name="identity"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
+    <method name="InsertWorkspace">
       <arg type="s" direction="in" name="identity"/>
       <arg type="s" direction="out" name="result"/>
     </method>

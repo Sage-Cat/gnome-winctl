@@ -57,6 +57,14 @@ const INTERFACE_XML = `
       <arg type="s" direction="in" name="identity"/>
       <arg type="s" direction="out" name="result"/>
     </method>
+    <method name="RemoveWorkspace">
+      <arg type="s" direction="in" name="identity"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
+    <method name="InsertWorkspace">
+      <arg type="s" direction="in" name="identity"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
     <method name="PlaceWindow">
       <arg type="s" direction="in" name="selector"/>
       <arg type="s" direction="in" name="target"/>
@@ -84,6 +92,9 @@ const CAPABILITIES = [
     'list_monitors',
     'list_workspaces',
     'close_window',
+    'close_x11_window',
+    'close_transient',
+    'edit_workspaces',
     'place_window',
     'expect_window',
     'expectation_status',
@@ -154,21 +165,26 @@ const CLOSE_REFUSALS = {
     unsupported_client: 'the window is not a native Wayland client',
     not_closable: 'the compositor does not allow this window to be closed',
     invalid_pid: 'the compositor has no valid client PID',
+    invalid_index: 'the workspace index is outside the allowed range',
+    workspace_exists: 'a workspace with this name already exists',
+    last_workspace: 'the last workspace cannot be removed',
+    placements_pending: 'a placement request, window reservation or deferred placement for this workspace holds its index',
 };
 
 function transientParents(windows) {
     return new Set(windows.map(window => window.get_transient_for()).filter(Boolean));
 }
 
-function closeBlocker(window, parents) {
+function closeBlocker(window, parents, allowX11 = false, allowTransient = false) {
     if (window.get_window_type() !== Meta.WindowType.NORMAL || window.is_override_redirect())
         return 'unsupported_window';
     if (window.is_on_all_workspaces())
         return 'sticky';
-    if (window.get_transient_for() || parents.has(window))
+    if (!allowTransient && (window.get_transient_for() || parents.has(window)))
         return 'transient';
-    // Mutter's X11 delete can fall back to XKillClient when WM_DELETE_WINDOW is absent.
-    if (window.get_client_type() !== Meta.WindowClientType.WAYLAND)
+    // Mutter's X11 delete can fall back to XKillClient when WM_DELETE_WINDOW is absent,
+    // so an X11 close needs the caller's explicit consent.
+    if (!allowX11 && window.get_client_type() !== Meta.WindowClientType.WAYLAND)
         return 'unsupported_client';
     if (!window.can_close())
         return 'not_closable';
@@ -177,14 +193,49 @@ function closeBlocker(window, parents) {
     return null;
 }
 
+// Transient descendants of a window, deepest first, following transient_for.
+function transientFamily(window, windows) {
+    const depths = new Map([[window, 0]]);
+    let frontier = [window];
+    while (frontier.length) {
+        const next = [];
+        for (const parent of frontier) {
+            for (const child of windows) {
+                if (!depths.has(child) && child.get_transient_for() === parent) {
+                    depths.set(child, depths.get(parent) + 1);
+                    next.push(child);
+                }
+            }
+        }
+        frontier = next;
+    }
+    return [...depths.entries()].sort((a, b) => b[1] - a[1]).map(([item]) => item);
+}
+
 function closeRefused(reason) {
     return JSON.stringify({status: 'refused', reason, message: CLOSE_REFUSALS[reason]});
 }
 
-function workspaceBlockers(workspace, windows, listed) {
+function blockingWindows(workspace, windows, listed) {
     return windows.filter(window => !listed.has(window) && !window.is_override_redirect() &&
         !window.is_on_all_workspaces() && window.get_workspace() === workspace &&
-        ![Meta.WindowType.DESKTOP, Meta.WindowType.DOCK].includes(window.get_window_type())).length;
+        ![Meta.WindowType.DESKTOP, Meta.WindowType.DOCK].includes(window.get_window_type()));
+}
+
+function workspaceBlockers(workspace, windows, listed) {
+    return blockingWindows(workspace, windows, listed).length;
+}
+
+const WINDOW_TYPE_NAMES = [
+    'NORMAL', 'DESKTOP', 'DOCK', 'DIALOG', 'MODAL_DIALOG', 'TOOLBAR', 'MENU', 'UTILITY',
+    'SPLASHSCREEN', 'DROPDOWN_MENU', 'POPUP_MENU', 'TOOLTIP', 'NOTIFICATION', 'COMBO', 'DND',
+    'OVERRIDE_OTHER',
+];
+
+function windowTypeName(window) {
+    const type = window.get_window_type();
+    const name = WINDOW_TYPE_NAMES.find(item => Meta.WindowType[item] === type);
+    return name ? name.toLowerCase() : 'unknown';
 }
 
 function normalizeAppId(value) {
@@ -1550,6 +1601,7 @@ export default class GnomeWinCtlExtension extends Extension {
                     window => window.get_window_type() === Meta.WindowType.NORMAL,
                 ).length ?? 0,
                 blocking_windows: workspaceBlockers(workspace, windows, listed),
+                blockers: blockingWindows(workspace, windows, listed).map(window => window.get_stable_sequence()),
             });
         }
         return result;
@@ -1600,9 +1652,31 @@ export default class GnomeWinCtlExtension extends Extension {
                 ...this._windowRecord(window, monitors),
                 ...(intent ? {monitor_intent: intent} : {}),
                 sticky: window.is_on_all_workspaces(),
+                transient_for: window.get_transient_for()?.get_stable_sequence() ?? null,
+                client_type: window.get_client_type() === Meta.WindowClientType.WAYLAND ? 'wayland' : 'x11',
                 close_blocker: closeBlocker(window, parents),
             };
         });
+    }
+
+    // Managed windows missing from the main list (non-NORMAL types or windows
+    // without an actor), excluding override-redirect, desktop and dock surfaces.
+    _otherWindows(windows, listed) {
+        const parents = transientParents(windows);
+        return windows.filter(window => !listed.has(window) && !window.is_override_redirect() &&
+            ![Meta.WindowType.DESKTOP, Meta.WindowType.DOCK].includes(window.get_window_type()))
+            .map(window => ({
+                id: window.get_stable_sequence(),
+                pid: window.get_pid(),
+                type: windowTypeName(window),
+                workspace: window.get_workspace()?.index() ?? null,
+                sticky: window.is_on_all_workspaces(),
+                transient_for: window.get_transient_for()?.get_stable_sequence() ?? null,
+                title: window.get_title() ?? '',
+                wm_class: window.get_wm_class?.() ?? '',
+                client_type: window.get_client_type() === Meta.WindowClientType.WAYLAND ? 'wayland' : 'x11',
+                close_blocker: closeBlocker(window, parents),
+            }));
     }
 
     GetCapabilities() {
@@ -1631,6 +1705,7 @@ export default class GnomeWinCtlExtension extends Extension {
             monitors,
             workspaces: this._workspaces(windows, listed),
             windows: this._windows(monitors, windows, listed),
+            other_windows: this._otherWindows(windows, listed),
             monitor_policy: this._monitorPolicyState(),
         });
     }
@@ -1655,12 +1730,13 @@ export default class GnomeWinCtlExtension extends Extension {
         } catch {
             return closeRefused('invalid_request');
         }
-        const {id, workspace: index, pid, epoch, workspace_name: name} = identity;
+        const {id, workspace: index, pid, epoch, workspace_name: name, allow_x11: allowX11 = false, allow_transient: allowTransient = false} = identity;
         if (!Number.isSafeInteger(id) || id < 1 || id > 0xffffffff ||
             !Number.isSafeInteger(index) || index < 0 || index > 0x7fffffff ||
             !Number.isSafeInteger(pid) || pid < 1 || pid > 0x7fffffff ||
             typeof epoch !== 'string' || !epoch ||
-            (name !== undefined && (typeof name !== 'string' || !name)))
+            (name !== undefined && (typeof name !== 'string' || !name)) ||
+            typeof allowX11 !== 'boolean' || typeof allowTransient !== 'boolean')
             return closeRefused('invalid_request');
         if (epoch !== this._enableEpoch)
             return closeRefused('stale_epoch');
@@ -1687,17 +1763,157 @@ export default class GnomeWinCtlExtension extends Extension {
         if (matches.length !== 1)
             return closeRefused('ambiguous_id');
         const [window] = matches;
-        const blocker = closeBlocker(window, transientParents(windows));
-        if (blocker)
-            return closeRefused(blocker);
+        const parents = transientParents(windows);
+        const family = allowTransient ? transientFamily(window, windows) : [window];
+        // Every member must be closable before any of them receives a delete.
+        for (const member of [window, ...family.filter(item => item !== window)]) {
+            const blocker = closeBlocker(member, parents, allowX11, allowTransient);
+            if (blocker)
+                return closeRefused(blocker);
+        }
         if (window.get_workspace() !== workspace)
             return closeRefused('workspace_changed');
         if (window.get_pid() !== pid)
             return closeRefused('pid_changed');
         if (name !== undefined && workspaceBlockers(workspace, windows, this._listedWindows(windows)))
             return closeRefused('workspace_blocked');
-        window.delete(global.get_current_time());
-        return JSON.stringify({status: 'requested'});
+        const time = global.get_current_time();
+        for (const member of family)
+            member.delete(time);
+        return JSON.stringify({
+            status: 'requested',
+            ...(allowTransient ? {closed: family.map(member => member.get_stable_sequence())} : {}),
+        });
+    }
+
+    // Names are indexed by workspace; pad or trim them to the live workspace count.
+    _alignedWorkspaceNames() {
+        const count = global.workspace_manager.n_workspaces;
+        const names = this._workspaceSettings.get_strv('workspace-names').slice(0, count);
+        while (names.length < count)
+            names.push('');
+        return names;
+    }
+
+    // Mutter keeps the workspace count in `num-workspaces` and names by index, so
+    // both settings are rewritten in this same Shell callback as the workspace edit.
+    _commitWorkspaceNames(names) {
+        const count = global.workspace_manager.n_workspaces;
+        this._workspaceSettings.set_strv('workspace-names', names);
+        if (this._workspaceSettings.get_int('num-workspaces') !== count)
+            this._workspaceSettings.set_int('num-workspaces', count);
+        return JSON.stringify({
+            workspaces: names.map((name, index) => ({index, name})),
+        });
+    }
+
+    // Time-limited work (reservations and requests in flight) holds numeric
+    // workspace indices and blocks edits. A deferred placement has no deadline,
+    // so its stored indices are shifted by the edit instead.
+    _placementsPending() {
+        this._expireExpectations();
+        if (this._expectations.length)
+            return true;
+        return [...this._requests.records.values()].some(
+            item => !TERMINAL_PLACEMENT_STATES.has(item.status) && item.status !== 'deferred');
+    }
+
+    _deferredWorkspaceTargets() {
+        const targets = new Set();
+        for (const record of this._monitorRecords?.values() ?? []) {
+            if (record.deferredPlacement?.target)
+                targets.add(record.deferredPlacement.target);
+        }
+        for (const item of this._requests.records.values()) {
+            if (item.status !== 'deferred')
+                continue;
+            for (const target of [item.target, item.resolved_target]) {
+                if (target)
+                    targets.add(target);
+            }
+        }
+        return [...targets].filter(target => Number.isSafeInteger(target.workspace));
+    }
+
+    _shiftDeferredWorkspaces(index, delta) {
+        for (const target of this._deferredWorkspaceTargets()) {
+            if (target.workspace >= index + (delta < 0 ? 1 : 0))
+                target.workspace += delta;
+        }
+    }
+
+    _workspaceEditIdentity(identityJson) {
+        let identity;
+        try {
+            identity = parseObject(identityJson, 'identity');
+        } catch {
+            return {refusal: closeRefused('invalid_request')};
+        }
+        const {index, epoch, workspace_name: name} = identity;
+        if (!Number.isSafeInteger(index) || index < 0 || index > 0x7fffffff ||
+            typeof epoch !== 'string' || !epoch ||
+            typeof name !== 'string' || !name)
+            return {refusal: closeRefused('invalid_request')};
+        if (epoch !== this._enableEpoch)
+            return {refusal: closeRefused('stale_epoch')};
+        if (this._screenUnavailable())
+            return {refusal: closeRefused('screen_unavailable')};
+        if (this._mutterSettings.get_boolean('dynamic-workspaces'))
+            return {refusal: closeRefused('dynamic_workspaces')};
+        // Deferred placements and reservations store numeric workspace indices.
+        if (this._placementsPending())
+            return {refusal: closeRefused('placements_pending')};
+        return {index, name};
+    }
+
+    RemoveWorkspace(identityJson) {
+        const parsed = this._workspaceEditIdentity(identityJson);
+        if (parsed.refusal)
+            return parsed.refusal;
+        const {index, name} = parsed;
+        const manager = global.workspace_manager;
+        const count = manager.n_workspaces;
+        const workspace = manager.get_workspace_by_index(index);
+        if (index >= count || !workspace)
+            return closeRefused('missing_workspace');
+        const names = this._alignedWorkspaceNames();
+        const folded = names.map(item => item.toLowerCase());
+        if (names[index] !== name || folded.indexOf(name.toLowerCase()) !== folded.lastIndexOf(name.toLowerCase()))
+            return closeRefused('workspace_name_changed');
+        if (count <= 1)
+            return closeRefused('last_workspace');
+        const windows = global.display.list_all_windows();
+        if (workspaceBlockers(workspace, windows, new Set()))
+            return closeRefused('workspace_blocked');
+        if (this._deferredWorkspaceTargets().some(target => target.workspace === index))
+            return closeRefused('placements_pending');
+        names.splice(index, 1);
+        manager.remove_workspace(workspace, global.get_current_time());
+        this._shiftDeferredWorkspaces(index, -1);
+        const result = JSON.parse(this._commitWorkspaceNames(names));
+        return JSON.stringify({status: 'removed', ...result});
+    }
+
+    InsertWorkspace(identityJson) {
+        const parsed = this._workspaceEditIdentity(identityJson);
+        if (parsed.refusal)
+            return parsed.refusal;
+        const {index, name} = parsed;
+        const manager = global.workspace_manager;
+        const count = manager.n_workspaces;
+        if (index > count)
+            return closeRefused('invalid_index');
+        const names = this._alignedWorkspaceNames();
+        if (names.some(item => item.toLowerCase() === name.toLowerCase()))
+            return closeRefused('workspace_exists');
+        names.splice(index, 0, name);
+        // Append, then move to the requested slot: Mutter keeps every window on its
+        // workspace object, so windows on later workspaces shift index with them.
+        const workspace = manager.append_new_workspace(false, global.get_current_time());
+        manager.reorder_workspace(workspace, index);
+        this._shiftDeferredWorkspaces(index, 1);
+        const result = JSON.parse(this._commitWorkspaceNames(names));
+        return JSON.stringify({status: 'inserted', ...result});
     }
 
     _matches(window, selector) {

@@ -69,7 +69,7 @@ function fixture({Gio = {}, Main = {}, Meta = {}, display = {}, getWindowActors 
 const target = {workspace: 1, monitor: 1, geometry: {x: 20, y: 30, width: 200, height: 100}, clamp: false};
 
 function closeFixture() {
-    const types = {NORMAL: 0, DESKTOP: 1, DOCK: 2, DIALOG: 3};
+    const types = {NORMAL: 0, DESKTOP: 1, DOCK: 2, DIALOG: 3, MODAL_DIALOG: 4, UTILITY: 5};
     const clients = {WAYLAND: 0, X11: 1};
     const windows = [];
     const actorWindows = [];
@@ -96,6 +96,8 @@ function closeFixture() {
             is_on_all_workspaces() { return this.sticky; },
             is_override_redirect() { return this.override; },
             can_close() { return this.closable; },
+            get_title() { return this.title ?? ''; },
+            get_wm_class() { return this.wmClass ?? ''; },
             delete(time) { requests.push([this.id, time]); },
         };
         windows.push(window);
@@ -174,6 +176,330 @@ test('named close rechecks screen, static workspace identity and standalone dial
     f.windowOn(1, {type: f.types.DIALOG});
     assert.equal(f.close(name).reason, 'workspace_blocked');
     assert.deepEqual(f.requests, []);
+});
+
+test('X11 windows close only with explicit consent and keep every other blocker', () => {
+    const f = closeFixture();
+    f.window.client = f.clients.X11;
+    assert.equal(f.close().reason, 'unsupported_client');
+    assert.equal(f.close({allow_x11: false}).reason, 'unsupported_client');
+    assert.equal(f.close({allow_x11: 'yes'}).reason, 'invalid_request');
+    assert.deepEqual(f.requests, []);
+    assert.equal(f.close({allow_x11: true, workspace_name: 'Two'}).status, 'requested');
+    assert.deepEqual(f.requests, [[f.window.id, 100]]);
+    f.requests.length = 0;
+    const parent = f.windowOn(0);
+    for (const [patch, reason] of [
+        [{type: f.types.DIALOG}, 'unsupported_window'], [{override: true}, 'unsupported_window'],
+        [{sticky: true}, 'sticky'], [{parent}, 'transient'], [{closable: false}, 'not_closable'],
+        [{pid: -1}, 'invalid_pid'],
+    ]) {
+        const window = f.windowOn(0, {client: f.clients.X11, ...patch});
+        const identity = {id: window.id, pid: window.pid > 0 ? window.pid : 123, workspace: 0};
+        assert.equal(f.close({...identity, allow_x11: true}).reason, reason, reason);
+    }
+    f.extension._enableEpoch = 'epoch-two';
+    assert.equal(f.close({allow_x11: true}).reason, 'stale_epoch');
+    f.extension._enableEpoch = 'epoch-one';
+    f.extension._screenUnavailable = () => true;
+    assert.equal(f.close({allow_x11: true}).reason, 'screen_unavailable');
+    f.extension._screenUnavailable = () => false;
+    f.windowOn(1, {type: f.types.DIALOG});
+    assert.equal(f.close({allow_x11: true, workspace_name: 'Two'}).reason, 'workspace_blocked');
+    assert.deepEqual(f.requests, []);
+});
+
+test('transient consent closes the family deepest first and keeps every other check', () => {
+    const f = closeFixture();
+    const child = f.windowOn(1, {parent: f.window});
+    const grandchild = f.windowOn(1, {parent: child});
+    const other = f.windowOn(1);
+    // Without consent the parent and the child stay protected.
+    assert.equal(f.close().reason, 'transient');
+    assert.equal(f.close({id: child.id}).reason, 'transient');
+    assert.deepEqual(f.requests, []);
+    const state = JSON.parse(f.extension.GetState());
+    assert.deepEqual(state.windows.map(window => [window.id, window.transient_for]), [
+        [f.window.id, null], [child.id, f.window.id], [grandchild.id, child.id], [other.id, null]]);
+    const closed = f.close({allow_transient: true});
+    assert.deepEqual(closed, {status: 'requested', closed: [grandchild.id, child.id, f.window.id]});
+    assert.deepEqual(f.requests, [[grandchild.id, 100], [child.id, 100], [f.window.id, 100]]);
+    f.requests.length = 0;
+    // A transient window alone is closed directly.
+    assert.deepEqual(f.close({id: child.id, allow_transient: true}).closed, [grandchild.id, child.id]);
+    assert.deepEqual(f.close({id: grandchild.id, allow_transient: true}).closed, [grandchild.id]);
+    assert.equal(f.close({allow_transient: 1}).reason, 'invalid_request');
+});
+
+test('transient consent still refuses a family with an unsafe member before any delete', () => {
+    for (const [patch, reason] of [
+        [{client: 1}, 'unsupported_client'], [{closable: false}, 'not_closable'],
+        [{sticky: true}, 'sticky'], [{override: true}, 'unsupported_window'], [{pid: -1}, 'invalid_pid'],
+    ]) {
+        const f = closeFixture();
+        const child = f.windowOn(1, {parent: f.window, ...patch});
+        assert.equal(f.close({allow_transient: true}).reason, reason, reason);
+        assert.deepEqual(f.requests, [], reason);
+        child.client = 0;
+    }
+    const f = closeFixture();
+    const child = f.windowOn(1, {parent: f.window, client: f.clients.X11});
+    assert.equal(f.close({allow_transient: true}).reason, 'unsupported_client');
+    assert.deepEqual(f.requests, []);
+    assert.deepEqual(f.close({allow_transient: true, allow_x11: true}).closed, [child.id, f.window.id]);
+    assert.equal(f.window.client, f.clients.WAYLAND);
+});
+
+test('other_windows lists managed windows missing from the main list and workspaces name their blockers', () => {
+    const f = closeFixture();
+    const dialog = f.windowOn(1, {type: f.types.DIALOG, parent: f.window, title: 'Prefs', wmClass: 'app'});
+    const utility = f.windowOn(0, {type: f.types.UTILITY, client: f.clients.X11, sticky: true});
+    const modal = f.windowOn(1, {type: f.types.MODAL_DIALOG});
+    const actorless = f.windowOn(0, {}, false);
+    f.windowOn(1, {type: f.types.DESKTOP});
+    f.windowOn(1, {type: f.types.DOCK});
+    f.windowOn(1, {type: f.types.DIALOG, override: true});
+    const state = JSON.parse(f.extension.GetState());
+    assert.deepEqual(state.other_windows.map(window => [window.id, window.type]), [
+        [dialog.id, 'dialog'], [utility.id, 'utility'], [modal.id, 'modal_dialog'], [actorless.id, 'normal']]);
+    assert.deepEqual(state.other_windows[0], {
+        id: dialog.id, pid: 123, type: 'dialog', workspace: 1, sticky: false, transient_for: f.window.id,
+        title: 'Prefs', wm_class: 'app', client_type: 'wayland', close_blocker: 'unsupported_window'});
+    assert.deepEqual([state.other_windows[1].sticky, state.other_windows[1].client_type,
+        state.other_windows[1].close_blocker], [true, 'x11', 'unsupported_window']);
+    assert.equal(state.other_windows[3].close_blocker, null);
+    assert.equal(state.other_windows[3].workspace, 0);
+    // Sticky windows are listed but are not blockers; the count stays for compatibility.
+    assert.deepEqual(state.workspaces.map(workspace => [workspace.blocking_windows, workspace.blockers]), [
+        [1, [actorless.id]], [2, [dialog.id, modal.id]]]);
+});
+
+test('window list reports the client type and capabilities advertise the new operations', () => {
+    const f = closeFixture();
+    f.windowOn(0, {client: f.clients.X11});
+    const state = JSON.parse(f.extension.GetState());
+    assert.deepEqual(state.windows.map(window => [window.client_type, window.close_blocker]), [
+        ['wayland', null], ['x11', 'unsupported_client'],
+    ]);
+    assert.ok(state.capabilities.includes('close_x11_window'));
+    assert.ok(state.capabilities.includes('close_transient'));
+    assert.ok(state.capabilities.includes('edit_workspaces'));
+    assert.ok(JSON.parse(f.extension.GetCapabilities()).capabilities.includes('edit_workspaces'));
+});
+
+function editFixture(names = ['One', 'Two', 'Three']) {
+    const f = closeFixture();
+    const settings = {names: [...names], num: names.length, log: []};
+    const list = [];
+    const make = () => {
+        const workspace = {index: () => list.indexOf(workspace), get_work_area_for_monitor: () => ({x: 0, y: 0, width: 1, height: 1})};
+        return workspace;
+    };
+    for (let i = 0; i < names.length; i++) list.push(make());
+    f.windows.length = 0;
+    Object.defineProperty(f.manager, 'n_workspaces', {get: () => list.length});
+    f.manager.get_workspace_by_index = index => list[index];
+    f.manager.remove_workspace = workspace => { settings.log.push('remove'); list.splice(list.indexOf(workspace), 1); };
+    f.manager.append_new_workspace = () => { settings.log.push('append'); const w = make(); list.push(w); return w; };
+    f.manager.reorder_workspace = (workspace, index) => {
+        settings.log.push('reorder'); list.splice(list.indexOf(workspace), 1); list.splice(index, 0, workspace);
+    };
+    f.extension._workspaceSettings = {
+        get_strv: () => [...settings.names], set_strv: (_key, value) => { settings.log.push('names'); settings.names = [...value]; },
+        get_int: () => settings.num, set_int: (_key, value) => { settings.log.push('num'); settings.num = value; },
+    };
+    const windowAt = (index, properties = {}) => f.windowOn(0, {workspace: list[index], ...properties});
+    const call = (method, patch = {}) => JSON.parse(f.extension[method](JSON.stringify({epoch: 'epoch-one', ...patch})));
+    return {...f, settings, list, windowAt, call};
+}
+
+test('workspace removal refuses unsafe requests and changes nothing', () => {
+    const f = editFixture();
+    const base = {index: 1, workspace_name: 'Two'};
+    const refuse = (patch, reason) => {
+        const before = [...f.settings.names];
+        assert.equal(f.call('RemoveWorkspace', {...base, ...patch}).reason, reason, reason);
+        assert.deepEqual(f.settings.names, before);
+        assert.equal(f.list.length, 3);
+    };
+    refuse({epoch: 'old'}, 'stale_epoch');
+    refuse({index: '1'}, 'invalid_request');
+    refuse({workspace_name: ''}, 'invalid_request');
+    refuse({index: 5, workspace_name: 'X'}, 'missing_workspace');
+    refuse({workspace_name: 'One'}, 'workspace_name_changed');
+    f.settings.names = ['One', 'Two', 'Two'];
+    refuse({}, 'workspace_name_changed');
+    f.settings.names = ['One', 'Two', 'Three'];
+    f.extension._screenUnavailable = () => true;
+    refuse({}, 'screen_unavailable');
+    f.extension._screenUnavailable = () => false;
+    f.extension._mutterSettings.get_boolean = () => true;
+    refuse({}, 'dynamic_workspaces');
+    f.extension._mutterSettings.get_boolean = () => false;
+    for (const properties of [{}, {type: f.types.DIALOG}, {client: f.clients.X11}]) {
+        const window = f.windowAt(1, properties);
+        refuse({}, 'workspace_blocked');
+        f.windows.splice(f.windows.indexOf(window), 1);
+    }
+    assert.deepEqual(f.settings.log, []);
+});
+
+test('workspace removal ignores sticky, desktop, dock and override-redirect windows and refuses the last workspace', () => {
+    const f = editFixture();
+    f.windowAt(1, {sticky: true});
+    f.windowAt(1, {type: f.types.DESKTOP});
+    f.windowAt(1, {type: f.types.DOCK});
+    f.windowAt(1, {override: true});
+    const kept = f.windowAt(2);
+    const result = f.call('RemoveWorkspace', {index: 1, workspace_name: 'Two'});
+    assert.deepEqual(result, {status: 'removed', workspaces: [{index: 0, name: 'One'}, {index: 1, name: 'Three'}]});
+    assert.deepEqual(f.settings.names, ['One', 'Three']);
+    assert.equal(f.settings.num, 2);
+    assert.equal(f.list.length, 2);
+    assert.equal(kept.workspace.index(), 1);
+    assert.deepEqual(f.settings.log, ['remove', 'names', 'num']);
+    const single = editFixture(['Only']);
+    assert.equal(single.call('RemoveWorkspace', {index: 0, workspace_name: 'Only'}).reason, 'last_workspace');
+    assert.equal(single.list.length, 1);
+});
+
+test('workspace removal keeps names aligned when the stored list is short or long', () => {
+    const f = editFixture(['One', 'Two', 'Three']);
+    f.settings.names = ['One', 'Two'];
+    assert.deepEqual(f.call('RemoveWorkspace', {index: 1, workspace_name: 'Two'}).workspaces,
+        [{index: 0, name: 'One'}, {index: 1, name: ''}]);
+    const g = editFixture(['One', 'Two']);
+    g.settings.names = ['One', 'Two', 'Stale'];
+    g.call('RemoveWorkspace', {index: 0, workspace_name: 'One'});
+    assert.deepEqual(g.settings.names, ['Two']);
+});
+
+test('workspace insertion refuses unsafe requests and changes nothing', () => {
+    const f = editFixture();
+    const refuse = (patch, reason) => {
+        assert.equal(f.call('InsertWorkspace', {index: 1, workspace_name: 'New', ...patch}).reason, reason, reason);
+        assert.deepEqual(f.settings.names, ['One', 'Two', 'Three']);
+        assert.equal(f.list.length, 3);
+    };
+    refuse({workspace_name: 'Two'}, 'workspace_exists');
+    refuse({index: 4}, 'invalid_index');
+    refuse({index: -1}, 'invalid_request');
+    refuse({workspace_name: 5}, 'invalid_request');
+    refuse({epoch: 'old'}, 'stale_epoch');
+    f.extension._screenUnavailable = () => true;
+    refuse({}, 'screen_unavailable');
+    f.extension._screenUnavailable = () => false;
+    f.extension._mutterSettings.get_boolean = () => true;
+    refuse({}, 'dynamic_workspaces');
+    assert.deepEqual(f.settings.log, []);
+});
+
+test('workspace edits refuse while a placement, deferred placement or reservation holds indices', () => {
+    const f = editFixture();
+    const edits = () => [
+        f.call('RemoveWorkspace', {index: 1, workspace_name: 'Two'}),
+        f.call('InsertWorkspace', {index: 1, workspace_name: 'New'}),
+    ];
+    const refused = () => edits().map(result => result.reason);
+    const unchanged = () => {
+        assert.deepEqual(f.settings.names, ['One', 'Two', 'Three']);
+        assert.deepEqual(f.settings.log, []);
+    };
+    // A pending expectation: an accepted request plus its reservation.
+    f.extension._requests.create('reserved', target, null);
+    f.extension._expectations.push({token: 'reserved', selector: {}, minSequence: 0});
+    assert.deepEqual(refused(), ['placements_pending', 'placements_pending']);
+    unchanged();
+    f.extension._requests.update('reserved', 'cancelled');
+    f.extension._expectations.length = 0;
+    // An active (applied) request still blocks.
+    f.extension._requests.create('applied', target, null);
+    f.extension._requests.update('applied', 'applied');
+    assert.deepEqual(refused(), ['placements_pending', 'placements_pending']);
+    unchanged();
+    f.extension._requests.update('applied', 'cancelled');
+    assert.equal(f.call('InsertWorkspace', {index: 1, workspace_name: 'New'}).status, 'inserted');
+    assert.equal(f.call('RemoveWorkspace', {index: 1, workspace_name: 'New'}).status, 'removed');
+});
+
+function deferFixture(names = ['A', 'B', 'C', 'D']) {
+    const f = editFixture(names);
+    const defer = (token, workspace) => {
+        const intent = {workspace, monitor: 1, geometry: target.geometry};
+        f.extension._requests.create(token, intent, null);
+        f.extension._requests.update(token, 'deferred', {deferred: true, target: intent, resolved_target: {...intent}});
+        const owner = {};
+        f.extension._monitorRecords.set(owner, {deferredPlacement: {token, target: intent}});
+        return {intent, record: f.extension._monitorRecords.get(owner)};
+    };
+    return {...f, defer, stored: token => f.extension._requests.get(token)};
+}
+
+test('a deferred placement does not block edits and follows its named workspace', () => {
+    for (const [method, patch, expected] of [
+        ['InsertWorkspace', {index: 2, workspace_name: 'New'}, [0, 1, 3, 4]],
+        ['InsertWorkspace', {index: 0, workspace_name: 'New'}, [1, 2, 3, 4]],
+        ['InsertWorkspace', {index: 4, workspace_name: 'New'}, [0, 1, 2, 3]],
+        ['RemoveWorkspace', {index: 1, workspace_name: 'B'}, [0, null, 1, 2]],
+        ['RemoveWorkspace', {index: 3, workspace_name: 'D'}, [0, 1, 2, null]],
+        ['RemoveWorkspace', {index: 0, workspace_name: 'A'}, [null, 0, 1, 2]],
+    ]) {
+        const f = deferFixture();
+        const items = [0, 1, 2, 3].map(index => expected[index] === null ? null : f.defer(`t${index}`, index));
+        const before = ['A', 'B', 'C', 'D'];
+        const result = f.call(method, patch);
+        assert.ok(['inserted', 'removed'].includes(result.status), `${method} ${JSON.stringify(patch)} ${result.reason}`);
+        items.forEach((item, index) => {
+            if (!item)
+                return;
+            const workspace = item.record.deferredPlacement.target.workspace;
+            assert.equal(workspace, expected[index], `${method} ${patch.index} target ${index}`);
+            // The window lands on the same named workspace after its monitor returns.
+            assert.equal(f.settings.names[workspace], before[index]);
+            assert.equal(f.stored(`t${index}`).target.workspace, expected[index]);
+            assert.equal(f.stored(`t${index}`).resolved_target.workspace, expected[index]);
+            assert.equal(f.stored(`t${index}`).status, 'deferred');
+        });
+    }
+});
+
+test('a deferred placement for the removed workspace refuses the removal and nothing shifts', () => {
+    const f = deferFixture();
+    const kept = f.defer('keep', 3);
+    f.defer('gone', 1);
+    assert.equal(f.call('RemoveWorkspace', {index: 1, workspace_name: 'B'}).reason, 'placements_pending');
+    assert.equal(kept.record.deferredPlacement.target.workspace, 3);
+    assert.deepEqual(f.settings.log, []);
+    assert.deepEqual(f.settings.names, ['A', 'B', 'C', 'D']);
+    f.extension._requests.update('gone', 'cancelled');
+    f.extension._monitorRecords.forEach(record => { if (record.deferredPlacement.token === 'gone') record.deferredPlacement = null; });
+    assert.equal(f.call('RemoveWorkspace', {index: 1, workspace_name: 'B'}).status, 'removed');
+    assert.equal(kept.record.deferredPlacement.target.workspace, 2);
+});
+
+test('workspace insertion compares names without regard to case', () => {
+    const f = editFixture(['Gaming', 'Two']);
+    assert.equal(f.call('InsertWorkspace', {index: 1, workspace_name: 'gaming'}).reason, 'workspace_exists');
+    assert.equal(f.call('InsertWorkspace', {index: 1, workspace_name: 'GAMING'}).reason, 'workspace_exists');
+    assert.deepEqual(f.settings.names, ['Gaming', 'Two']);
+    f.settings.names = ['Gaming', 'gaming'];
+    assert.equal(f.call('RemoveWorkspace', {index: 1, workspace_name: 'gaming'}).reason, 'workspace_name_changed');
+});
+
+test('workspace insertion places the name at the slot and keeps windows on their workspaces', () => {
+    const f = editFixture();
+    const windows = [0, 1, 2].map(index => f.windowAt(index));
+    const middle = f.call('InsertWorkspace', {index: 1, workspace_name: 'New'});
+    assert.deepEqual(middle, {status: 'inserted', workspaces: [
+        {index: 0, name: 'One'}, {index: 1, name: 'New'}, {index: 2, name: 'Two'}, {index: 3, name: 'Three'}]});
+    assert.deepEqual(windows.map(window => window.workspace.index()), [0, 2, 3]);
+    assert.equal(f.settings.num, 4);
+    assert.deepEqual(f.settings.log, ['append', 'reorder', 'names', 'num']);
+    assert.equal(f.call('InsertWorkspace', {index: 0, workspace_name: 'First'}).workspaces[0].name, 'First');
+    assert.equal(f.call('InsertWorkspace', {index: 5, workspace_name: 'Last'}).workspaces[5].name, 'Last');
+    assert.deepEqual(f.settings.names, ['First', 'One', 'New', 'Two', 'Three', 'Last']);
+    assert.equal(f.list.length, 6);
+    assert.deepEqual(windows.map(window => window.workspace.index()), [1, 3, 4]);
 });
 
 test('state exposes blockers and ignores desktop, dock and sticky windows when counting unnamed clients', () => {

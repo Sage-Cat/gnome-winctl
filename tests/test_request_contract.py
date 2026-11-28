@@ -40,12 +40,74 @@ class RequestContractTests(unittest.TestCase):
             with self.subTest(status=status), patch.object(cli, 'close_window', return_value={'status': status}) as close, \
                  patch.object(cli, '_print') as output:
                 self.assertEqual(cli.main(arguments), code)
-                close.assert_called_once_with(42, workspace=0, pid=123, epoch='enable-one', workspace_name=None)
+                close.assert_called_once_with(42, workspace=0, pid=123, epoch='enable-one', workspace_name=None, allow_x11=False, allow_transient=False)
                 output.assert_called_once_with({'status': status, 'ok': code == 0}, as_json=True)
         with patch.object(cli, 'close_window', side_effect=client.WinCtlError('backend offline')), \
              patch.object(cli, '_print') as output:
             self.assertEqual(cli.main(arguments), 2)
             output.assert_called_once_with({'ok': False, 'error': 'backend offline'}, as_json=True)
+
+    def test_close_sends_x11_consent_only_when_requested(self):
+        with patch.object(client, '_json_call', return_value={'status': 'requested'}) as call:
+            client.close_window(42, workspace=0, pid=123, epoch='e')
+            client.close_window(42, workspace=0, pid=123, epoch='e', allow_x11=True, allow_transient=True)
+        self.assertNotIn('allow_x11', json.loads(call.call_args_list[0].args[1]))
+        self.assertNotIn('allow_transient', json.loads(call.call_args_list[0].args[1]))
+        self.assertIs(json.loads(call.call_args_list[1].args[1])['allow_transient'], True)
+        self.assertIs(json.loads(call.call_args_list[1].args[1])['allow_x11'], True)
+        arguments = ['close', '42', '--workspace', '0', '--pid', '123', '--epoch', 'e', '--workspace-name=N', '--allow-x11', '--allow-transient']
+        with patch.object(cli, 'close_window', return_value={'status': 'requested'}) as close, \
+             patch.object(cli, '_print'):
+            self.assertEqual(cli.main(arguments), 0)
+            close.assert_called_once_with(42, workspace=0, pid=123, epoch='e', workspace_name='N', allow_x11=True, allow_transient=True)
+
+    def test_workspace_edits_send_one_native_call_and_map_exit_codes(self):
+        for command, method, success, function in (
+            ('workspace-remove', 'RemoveWorkspace', 'removed', 'remove_workspace'),
+            ('workspace-insert', 'InsertWorkspace', 'inserted', 'insert_workspace'),
+        ):
+            with self.subTest(command=command):
+                with patch.object(client, '_json_call', return_value={'status': success, 'workspaces': []}) as call:
+                    result = getattr(client, function)(2, epoch='e', workspace_name='N')
+                self.assertEqual(result['status'], success)
+                self.assertEqual(call.call_args.args[0], method)
+                self.assertEqual(json.loads(call.call_args.args[1]), {'index': 2, 'epoch': 'e', 'workspace_name': 'N'})
+                with patch.object(client, '_json_call', return_value={'status': 'bogus'}):
+                    with self.assertRaisesRegex(client.WinCtlError, 'invalid result'):
+                        getattr(client, function)(2, epoch='e', workspace_name='N')
+                arguments = [command, '--index', '2', '--epoch', 'e', '--workspace-name=N', '--json']
+                for status, code in ((success, 0), ('refused', 1)):
+                    with patch.object(cli, function, return_value={'status': status}) as edit, \
+                         patch.object(cli, '_print') as output:
+                        self.assertEqual(cli.main(arguments), code)
+                        edit.assert_called_once_with(2, epoch='e', workspace_name='N')
+                        output.assert_called_once_with({'status': status, 'ok': code == 0}, as_json=True)
+
+    def test_refusals_print_json_to_stdout_with_exit_code_one(self):
+        import contextlib, io
+        cases = (
+            ('close', ['close', '42', '--workspace', '0', '--pid', '1', '--epoch', 'e'], 'close_window'),
+            ('workspace-remove', ['workspace-remove', '--index', '1', '--epoch', 'e', '--workspace-name=N'], 'remove_workspace'),
+            ('workspace-insert', ['workspace-insert', '--index', '1', '--epoch', 'e', '--workspace-name=N'], 'insert_workspace'),
+        )
+        refusal = {'status': 'refused', 'reason': 'workspace_blocked', 'message': 'blocked'}
+        for name, arguments, function in cases:
+            for extra in ([], ['--json']):
+                with self.subTest(command=name, extra=extra), patch.object(cli, function, return_value=dict(refusal)):
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        code = cli.main(arguments + extra)
+                    self.assertEqual(code, 1)
+                    self.assertEqual(json.loads(out.getvalue()), {**refusal, 'ok': False})
+                    self.assertEqual(err.getvalue(), '')
+
+    def test_other_windows_command_prints_the_state_list(self):
+        import contextlib, io
+        with patch.object(cli, 'get_state', return_value={'other_windows': [{'id': 7}]}):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(['other-windows', '--json']), 0)
+        self.assertEqual(json.loads(out.getvalue()), [{'id': 7}])
 
     def test_monitor_zero_is_not_replaced_by_primary(self):
         args = cli.parser().parse_args(['place', '1', '--monitor', '0', '--workspace', '0', '--geometry', '0,0,10,10'])

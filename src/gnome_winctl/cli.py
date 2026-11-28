@@ -14,7 +14,9 @@ from .client import (
     expectation_status,
     get_capabilities,
     get_state,
+    insert_workspace,
     place_window,
+    remove_workspace,
     wait_for_expectation,
 )
 
@@ -100,6 +102,7 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("status", help="check the Shell placement service")
     commands.add_parser("state", help="show the complete desktop window state")
     commands.add_parser("windows", help="list controllable windows")
+    commands.add_parser("other-windows", help="list managed windows missing from the main window list")
     commands.add_parser("monitors", help="list logical monitors")
     commands.add_parser("workspaces", help="list GNOME workspaces")
 
@@ -109,6 +112,17 @@ def parser() -> argparse.ArgumentParser:
     close.add_argument("--pid", required=True, type=int, help="expected compositor-reported PID")
     close.add_argument("--epoch", required=True, help="enable_epoch from the same state response as the window")
     close.add_argument("--workspace-name", metavar="NAME", help="also verify the named static workspace identity")
+
+    close.add_argument("--allow-x11", action="store_true", help="also close an X11 window (the client may be killed if it ignores the request)")
+
+    close.add_argument("--allow-transient", action="store_true", help="also close transient child windows, deepest first")
+
+    for name, summary in (("workspace-remove", "remove an empty named static workspace"),
+                          ("workspace-insert", "insert a named static workspace")):
+        edit = commands.add_parser(name, help=summary)
+        edit.add_argument("--index", required=True, type=int, metavar="INDEX", help="zero-based workspace index")
+        edit.add_argument("--epoch", required=True, help="enable_epoch from a current state response")
+        edit.add_argument("--workspace-name", required=True, metavar="NAME", help="workspace name")
 
     place = commands.add_parser("place", help="place one existing window")
     _add_selector(place)
@@ -147,14 +161,18 @@ def main(argv: list[str] | None = None) -> int:
             result = {"available": True, **capabilities}
         elif args.command == "state":
             result = get_state()
-        elif args.command in {"windows", "monitors", "workspaces"}:
-            result = get_state().get(args.command, [])
+        elif args.command in {"windows", "monitors", "workspaces", "other-windows"}:
+            result = get_state().get(args.command.replace("-", "_"), [])
         elif args.command == "close":
             result = close_window(
                 args.window_id, workspace=args.workspace, pid=args.pid, epoch=args.epoch,
-                workspace_name=args.workspace_name,
+                workspace_name=args.workspace_name, allow_x11=args.allow_x11, allow_transient=args.allow_transient,
             )
             result["ok"] = result["status"] in {"requested", "absent"}
+        elif args.command in {"workspace-remove", "workspace-insert"}:
+            edit = remove_workspace if args.command == "workspace-remove" else insert_workspace
+            result = edit(args.index, epoch=args.epoch, workspace_name=args.workspace_name)
+            result["ok"] = result["status"] in {"removed", "inserted"}
         elif args.command == "place":
             result = place_window(_selector(args), _target(args))
             if args.wait and result.get("token"):
@@ -178,7 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     if isinstance(result, dict):
         result.setdefault("ok", True)
     _print(result, as_json=as_json)
-    if args.command == "close" and not result["ok"]:
+    if args.command in {"close", "workspace-remove", "workspace-insert"} and not result["ok"]:
         return 1
     if args.command == "place" and isinstance(result, dict) and not result.get("placed"):
         if args.wait or result.get("status") not in {"accepted", "deferred", "applied"}:

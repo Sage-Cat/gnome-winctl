@@ -279,18 +279,48 @@ def get_capabilities() -> dict[str, Any]:
 
 def close_window(
     window_id: int, *, workspace: int, pid: int, epoch: str,
-    workspace_name: str | None = None,
+    workspace_name: str | None = None, allow_x11: bool = False,
+    allow_transient: bool = False,
 ) -> dict[str, Any]:
-    """Request a native close for an identity from the current Shell state."""
+    """Request a native close for an identity from the current Shell state.
+
+    X11 windows are closed only with ``allow_x11``: Mutter may fall back to
+    killing the client when it ignores the delete request. With
+    ``allow_transient`` a window's transient descendants are closed first.
+    """
     identity: dict[str, Any] = {
         "id": window_id, "workspace": workspace, "pid": pid, "epoch": epoch,
     }
     if workspace_name is not None:
         identity["workspace_name"] = workspace_name
+    if allow_x11:
+        identity["allow_x11"] = True
+    if allow_transient:
+        identity["allow_transient"] = True
     result = _json_call("CloseWindow", json.dumps(identity))
     if not isinstance(result, dict) or result.get("status") not in ("requested", "absent", "refused"):
         raise WinCtlError("CloseWindow returned an invalid result")
     return result
+
+
+def _edit_workspaces(
+    method: str, success: str, index: int, epoch: str, workspace_name: str,
+) -> dict[str, Any]:
+    identity = {"index": index, "epoch": epoch, "workspace_name": workspace_name}
+    result = _json_call(method, json.dumps(identity))
+    if not isinstance(result, dict) or result.get("status") not in (success, "refused"):
+        raise WinCtlError(f"{method} returned an invalid result")
+    return result
+
+
+def remove_workspace(index: int, *, epoch: str, workspace_name: str) -> dict[str, Any]:
+    """Remove an empty named static workspace and its name."""
+    return _edit_workspaces("RemoveWorkspace", "removed", index, epoch, workspace_name)
+
+
+def insert_workspace(index: int, *, epoch: str, workspace_name: str) -> dict[str, Any]:
+    """Insert a new named static workspace at ``index``."""
+    return _edit_workspaces("InsertWorkspace", "inserted", index, epoch, workspace_name)
 
 
 def _workspace_index(spec: Any, state: dict[str, Any]) -> int:
