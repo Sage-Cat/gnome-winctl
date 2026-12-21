@@ -209,6 +209,23 @@ test('X11 windows close only with explicit consent and keep every other blocker'
     assert.deepEqual(f.requests, []);
 });
 
+test('X11 close refuses a shared client outside the exact workspace', () => {
+    const f = closeFixture();
+    f.window.client = f.clients.X11;
+    const sibling = f.windowOn(0, {pid: f.window.pid, client: f.clients.X11});
+    const refusal = f.close({allow_x11: true});
+    assert.equal(refusal.reason, 'shared_x11_client');
+    assert.match(refusal.message, /outside the requested workspace/);
+    assert.deepEqual(f.requests, []);
+    sibling.workspace = f.window.workspace;
+    sibling.sticky = true;
+    assert.equal(f.close({allow_x11: true}).reason, 'shared_x11_client');
+    assert.deepEqual(f.requests, []);
+    sibling.sticky = false;
+    assert.equal(f.close({allow_x11: true}).status, 'requested');
+    assert.deepEqual(f.requests, [[f.window.id, 100]]);
+});
+
 test('transient consent closes the family deepest first and keeps every other check', () => {
     const f = closeFixture();
     const child = f.windowOn(1, {parent: f.window});

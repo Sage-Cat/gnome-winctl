@@ -163,6 +163,7 @@ const CLOSE_REFUSALS = {
     sticky: 'the window is visible on all workspaces',
     transient: 'the window is a transient or has a transient child',
     unsupported_client: 'the window is not a native Wayland client',
+    shared_x11_client: 'the X11 client has a window outside the requested workspace',
     not_closable: 'the compositor does not allow this window to be closed',
     invalid_pid: 'the compositor has no valid client PID',
     invalid_index: 'the workspace index is outside the allowed range',
@@ -1784,6 +1785,13 @@ export default class GnomeWinCtlExtension extends Extension {
             return closeRefused('pid_changed');
         if (name !== undefined && workspaceBlockers(workspace, windows, this._listedWindows(windows)))
             return closeRefused('workspace_blocked');
+        // Mutter may terminate an X11 client that ignores WM_DELETE_WINDOW.
+        // Recheck its complete live process inventory in the same callback,
+        // so a window opened elsewhere after the caller's preflight is safe.
+        if (family.some(member => member.get_client_type() !== Meta.WindowClientType.WAYLAND &&
+            windows.some(other => other.get_pid() === member.get_pid() &&
+                (other.get_workspace() !== workspace || other.is_on_all_workspaces()))))
+            return closeRefused('shared_x11_client');
         const time = global.get_current_time();
         for (const member of family)
             member.delete(time);
