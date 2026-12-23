@@ -16,6 +16,7 @@ monitor recovery, so two independent components do not compete to move windows.
 | Request registry | Bind tokens to requests; reject stale callbacks; retain bounded results | [`placementRequests.js`](../extension/gnome-winctl-v3@sagecat.local/placementRequests.js) |
 | Placement engine | Apply geometry and window state, handle deferred mapping, verify results | [`windowPlacement.js`](../extension/gnome-winctl-v3@sagecat.local/windowPlacement.js) |
 | Monitor policy | Track physical display intent and recover after lock or topology changes | [`monitorPolicy.js`](../extension/gnome-winctl-v3@sagecat.local/monitorPolicy.js) |
+| Quiet restore | Veil restored windows until placed; keep the user's focus and workspace during a restore lease | [`quietRestore.js`](../extension/gnome-winctl-v3@sagecat.local/quietRestore.js) |
 | Public contract | Versioned methods and argument types | [D-Bus XML](../dbus/org.sagecat.GnomeWinCtl1.xml) |
 
 A placement request is accepted with a stable token. It may be deferred until a

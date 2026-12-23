@@ -74,6 +74,34 @@ without moving or exposing the client behind the lock. The same token resumes
 after unlock; caller timeouts do not discard or recreate its final destination.
 Clients should observe that token and cancel it explicitly if no longer wanted.
 
+## Restore without disturbing the user
+
+A session manager that opens many windows can hold a quiet-restore lease while
+it works. Each concurrent restore uses its own token and renews the lease before
+it lapses (at most 600 seconds); `--seconds 0` ends it:
+
+```sh
+gnome-winctl quiet --token login --seconds 60 --app-id kitty --app-id google-chrome
+gnome-winctl quiet --token login --seconds 0
+```
+
+While any lease is current, a new normal window of a listed application is
+veiled before its first frame: it is transparent, ignores pointer input and keeps
+no keyboard focus. A window born within three seconds of the user's own key,
+button or touch input is the user's and stays visible. Staged placements also
+veil a window the user is not using. A veiled window is revealed when its
+placement settles, after `--hold` seconds unclaimed (default 90), when the last
+lease ends, or when the user selects it. A placement that never settles is
+revealed after two minutes. A window revealed on the active workspace goes below
+the user's windows.
+
+The lease also returns keyboard focus that a veiled window takes without user
+input, dismisses its attention notifications, and returns to the user's workspace
+when an application activates a window elsewhere. Switches by the user, the Shell
+or other extensions are kept. The workspace guard stops after 30 returns in one
+lease. Staging still happens on the active workspace, because Mutter 46 applies
+monitor moves and maximize only to mapped windows.
+
 ## Request a close for one window
 
 Read the window's `id`, `workspace`, and `pid` and the top-level `enable_epoch`

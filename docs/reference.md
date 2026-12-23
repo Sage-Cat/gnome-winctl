@@ -78,6 +78,13 @@ window's pending callback cannot consume a newer reservation. Verification after
 application is bounded. Active requests are capped at 256; terminal status history
 retains up to 256 entries for five minutes. Expired history returns `unknown`.
 
+The `quiet_restore` capability adds `QuietRestore(token, seconds, options)`, a
+lease described in [Usage](usage.md#restore-without-disturbing-the-user).
+`options` carries `app_ids` and `hold_seconds`; the reply and `GetState`'s
+`quiet_restore` report `active`, `leases`, `veiled` and `workspace_reverts`.
+Disabling the extension reveals every veiled window and restores the Shell
+methods it observed.
+
 `GetCapabilities` and `GetState` report `build: {uuid, version, revision}` and a
 unique `enable_epoch`. Release staging stamps `buildInfo.js`; a source checkout
 reports revision `development`. This distinguishes installed files from the code
