@@ -54,6 +54,16 @@
       <arg type="s" direction="in" name="token"/>
       <arg type="b" direction="out" name="cancelled"/>
     </method>
+    <!-- QuietRestore begins or renews one restore lease for at most 600 seconds;
+         seconds 0 ends it. Options: app_ids (applications whose new windows are
+         veiled until placed) and hold_seconds (how long an unclaimed new window
+         stays veiled). Returns {token, active, leases, veiled, workspace_reverts}. -->
+    <method name="QuietRestore">
+      <arg type="s" direction="in" name="token"/>
+      <arg type="u" direction="in" name="seconds"/>
+      <arg type="s" direction="in" name="options"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
   </interface>
 </node>
 

@@ -1,3 +1,4 @@
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -28,6 +29,7 @@ import {
 } from './windowPlacement.js';
 
 import {PlacementRequests, TERMINAL_PLACEMENT_STATES, placementVerified} from './placementRequests.js';
+import {QuietRestore} from './quietRestore.js';
 import {BUILD_REVISION} from './buildInfo.js';
 
 const BUS_NAME = 'org.sagecat.GnomeWinCtl1';
@@ -84,6 +86,12 @@ const INTERFACE_XML = `
       <arg type="s" direction="in" name="token"/>
       <arg type="b" direction="out" name="cancelled"/>
     </method>
+    <method name="QuietRestore">
+      <arg type="s" direction="in" name="token"/>
+      <arg type="u" direction="in" name="seconds"/>
+      <arg type="s" direction="in" name="options"/>
+      <arg type="s" direction="out" name="result"/>
+    </method>
   </interface>
 </node>`;
 
@@ -104,6 +112,7 @@ const CAPABILITIES = [
     'monitor_recovery',
     'placement_lifecycle_v2',
     'staged_placement_handoff',
+    'quiet_restore',
     'runtime_build',
 ];
 
@@ -340,9 +349,11 @@ export default class GnomeWinCtlExtension extends Extension {
         };
         this._workspaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+        this._quiet = this._createQuietRestore();
         this._windowCreatedId = global.display.connect(
             'window-created',
             (_display, window) => {
+                this._quietly(() => this._quiet.windowCreated(window));
                 this._queueTrackWindow(window);
                 this._windowCreated(window);
             },
@@ -392,6 +403,9 @@ export default class GnomeWinCtlExtension extends Extension {
         if (this._ownerId)
             release(() => Gio.bus_unown_name(this._ownerId));
         this._ownerId = 0;
+        // Nothing may stay veiled or guarded once the service is gone.
+        release(() => this._quiet?.disable());
+        this._quiet = null;
         release(() => this._displayConfigCancellable?.cancel());
         this._displayConfigCancellable = null;
         if (this._displayConfigSignal)
@@ -436,6 +450,52 @@ export default class GnomeWinCtlExtension extends Extension {
         this._requests?.records.clear();
         this._workspaceSettings = null;
         this._mutterSettings = null;
+    }
+
+    // Quiet restoration is cosmetic; it must never break tracking or placement.
+    _quietly(action) {
+        try {
+            action();
+        } catch (error) {
+            console.error(`gnome-winctl: quiet restore failed: ${error.message}`);
+        }
+    }
+
+    _createQuietRestore() {
+        const inputEvents = new Set([Clutter.EventType.BUTTON_PRESS, Clutter.EventType.KEY_PRESS,
+            Clutter.EventType.TOUCH_BEGIN]);
+        return new QuietRestore({
+            display: global.display,
+            workspaceManager: global.workspace_manager,
+            windowManager: Main.wm,
+            stage: global.stage,
+            workspaceProto: Meta.Workspace.prototype,
+            appIds,
+            isCandidate: window => window.get_window_type() === Meta.WindowType.NORMAL &&
+                !window.get_transient_for() && !window.is_override_redirect(),
+            mostRecentWindow: predicate => global.display.get_tab_list(
+                Meta.TabList.NORMAL, global.workspace_manager.get_active_workspace()).find(predicate) ?? null,
+            // Valid only while Mutter or Clutter dispatches an input event.
+            eventTime: () => global.get_current_time(),
+            // Event timestamps are 32-bit monotonic milliseconds.
+            serverNow: () => Math.floor(GLib.get_monotonic_time() / 1000) >>> 0,
+            actionTime: () => global.display.get_current_time_roundtrip(),
+            isUserInputEvent: event => inputEvents.has(event.type()),
+            isSettled: token => {
+                const status = this._requests.get(token).status;
+                return status === 'unknown' || TERMINAL_PLACEMENT_STATES.has(status);
+            },
+            now: () => Math.floor(GLib.get_monotonic_time() / 1000),
+            timeout: (ms, callback) => this._timeout(GLib.PRIORITY_DEFAULT, ms, callback),
+            // Runs before input and redraw, so a refocus lands before keystrokes.
+            idle: callback => {
+                const epoch = this._enableEpoch;
+                return GLib.idle_add(GLib.PRIORITY_HIGH, () =>
+                    this._enableEpoch === epoch ? callback() : GLib.SOURCE_REMOVE);
+            },
+            removeSource: id => GLib.source_remove(id),
+            log: message => console.log(`gnome-winctl: ${message}`),
+        });
     }
 
     _connectScreenShield() {
@@ -1709,6 +1769,7 @@ export default class GnomeWinCtlExtension extends Extension {
             capabilities: CAPABILITIES,
             dynamic_workspaces: this._mutterSettings.get_boolean('dynamic-workspaces'),
             screen_unavailable: this._screenUnavailable(),
+            quiet_restore: this._quiet?.status() ?? null,
             active_workspace: global.workspace_manager.get_active_workspace().index(),
             monitors,
             workspaces: this._workspaces(windows, listed),
@@ -2315,6 +2376,7 @@ export default class GnomeWinCtlExtension extends Extension {
             }
             if (previous && previous !== token)
                 this._requests.update(previous, 'cancelled', {message: 'superseded by a newer explicit placement'});
+            this._quietly(() => this._quiet?.claim(window, token, {staged: stagedHandoff}));
             const record = this._beginExplicitPlacement(window, resolved.monitor_intent);
             const waitingForFrame = record?.initialFramePending === true;
             let deferred = false;
@@ -2438,6 +2500,11 @@ export default class GnomeWinCtlExtension extends Extension {
             minSequence: this._windowSequence + 1,
         });
         return token;
+    }
+
+    QuietRestore(token, seconds, optionsJson) {
+        const options = optionsJson ? parseObject(optionsJson, 'options') : {};
+        return JSON.stringify(this._quiet.lease(token, seconds, options));
     }
 
     ExpectationStatus(token) {

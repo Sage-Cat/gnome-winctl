@@ -603,6 +603,19 @@ def cancel_expectation(token: str) -> bool:
     return bool(_call("CancelExpectation", token))
 
 
+def quiet_restore(token: str, seconds: float, *, app_ids: Iterable[str] = (),
+                  hold_seconds: float | None = None) -> dict[str, Any]:
+    """Begin or renew a quiet-restore lease; 0 seconds ends it."""
+    options: dict[str, Any] = {"app_ids": sorted(set(app_ids))}
+    if hold_seconds is not None:
+        options["hold_seconds"] = hold_seconds
+    result = _json_call("QuietRestore", token, str(max(0, round(seconds))),
+                        json.dumps(options, separators=(",", ":")))
+    if not isinstance(result, dict):
+        raise WinCtlError("QuietRestore did not return an object")
+    return result
+
+
 def wait_for_expectation(token: str, *, timeout: float = 20, interval: float = 0.05) -> dict[str, Any]:
     deadline = time.monotonic() + timeout
     last = {"token": token, "status": "pending"}
