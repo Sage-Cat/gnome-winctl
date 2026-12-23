@@ -298,6 +298,24 @@ class CliTests(unittest.TestCase):
         ), patch("gnome_winctl.cli._print"):
             self.assertEqual(main(["expectation", "one", "--json"]), 0)
 
+    def test_quiet_lease_sends_token_seconds_and_options(self):
+        with patch("gnome_winctl.client._run", return_value="('{\"token\": \"login\", \"active\": true}',)") as run, \
+                patch("gnome_winctl.cli._print") as printed:
+            self.assertEqual(main(["quiet", "--token", "login", "--seconds", "60.4", "--app-id", "kitty",
+                                   "--app-id", "google-chrome", "--app-id", "kitty", "--hold", "30", "--json"]), 0)
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--method") + 1], "org.sagecat.GnomeWinCtl1.QuietRestore")
+        self.assertEqual(command[-3:-1], ["login", "60"])
+        self.assertEqual(json.loads(command[-1]), {"app_ids": ["google-chrome", "kitty"], "hold_seconds": 30.0})
+        self.assertEqual(printed.call_args.args[0], {"token": "login", "active": True, "ok": True})
+
+    def test_quiet_lease_end_sends_zero_seconds(self):
+        with patch("gnome_winctl.client._run", return_value="('{\"token\": \"login\", \"active\": false}',)") as run, \
+                patch("gnome_winctl.cli._print"):
+            self.assertEqual(main(["quiet", "--token", "login", "--seconds", "0"]), 0)
+        command = run.call_args.args[0]
+        self.assertEqual(command[-3:], ["login", "0", '{"app_ids":[]}'])
+
 
 if __name__ == "__main__":
     unittest.main()

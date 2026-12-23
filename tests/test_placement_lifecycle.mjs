@@ -5,6 +5,7 @@ import test from 'node:test';
 import * as monitorPolicy from '../extension/gnome-winctl-v3@sagecat.local/monitorPolicy.js';
 import * as windowPlacement from '../extension/gnome-winctl-v3@sagecat.local/windowPlacement.js';
 import * as requests from '../extension/gnome-winctl-v3@sagecat.local/placementRequests.js';
+import * as quietRestore from '../extension/gnome-winctl-v3@sagecat.local/quietRestore.js';
 
 function fixture({Gio = {}, Main = {}, Meta = {}, display = {}, getWindowActors = () => []} = {}) {
     let clock = 0;
@@ -22,8 +23,9 @@ function fixture({Gio = {}, Main = {}, Meta = {}, display = {}, getWindowActors 
     };
     const source = readFileSync(new URL('../extension/gnome-winctl-v3@sagecat.local/extension.js', import.meta.url), 'utf8');
     const ExtensionClass = runInNewContext(source.replace(/^import[\s\S]*?;\n/gm, '').replace('export default class', 'class') + '\nGnomeWinCtlExtension;', {
-        ...monitorPolicy, ...windowPlacement, ...requests, BUILD_REVISION: 'test-revision',
-        Extension: class {}, GLib, Gio, Main, console, Meta: {GrabOp: {}, DisplayDirection: {}, WindowType: {NORMAL: 0}, ...Meta},
+        ...monitorPolicy, ...windowPlacement, ...requests, ...quietRestore, BUILD_REVISION: 'test-revision',
+        Extension: class {}, GLib, Gio, Main, console, Clutter: {EventType: {}},
+        Meta: {GrabOp: {}, DisplayDirection: {}, WindowType: {NORMAL: 0}, Workspace: {prototype: {}}, TabList: {}, ...Meta},
         global: {display, workspace_manager: manager, get_window_actors: getWindowActors, get_current_time: () => 100},
     });
     const extension = Object.create(ExtensionClass.prototype);

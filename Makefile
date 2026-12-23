@@ -26,5 +26,6 @@ test:
 	node --input-type=module --check < extension/$(EXTENSION_UUID)/monitorPolicy.js
 	node --input-type=module --check < extension/$(EXTENSION_UUID)/windowPlacement.js
 	node --input-type=module --check < extension/$(EXTENSION_UUID)/placementRequests.js
+	node --input-type=module --check < extension/$(EXTENSION_UUID)/quietRestore.js
 	node --input-type=module --check < extension/$(EXTENSION_UUID)/buildInfo.js
 	node --input-type=module --check < extension/$(LEGACY_STUB_UUID)/extension.js
