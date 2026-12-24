@@ -416,6 +416,90 @@ test('focus taken by a restored window returns to the user window', () => {
     assert.equal(world.display.unsetCalls, 1);
 });
 
+test('a restored window born while the user types elsewhere stays visible but cannot take focus', () => {
+    const world = desktop();
+    const user = world.makeWindow({appId: 'org.gnome.texteditor'});
+    world.display.focus_window = user;
+    world.quiet.lease('login', 600, {app_ids: ['kitty'], hold_seconds: 5});
+    world.setLastUserTime(world.now());
+    const stray = world.makeWindow();
+    world.quiet.windowCreated(stray);
+    assert.equal(stray.actor.opacity, 255, 'input elsewhere still keeps the window visible');
+    world.display.focus_window = stray;
+    world.runIdle();
+    assert.equal(world.display.focus_window, user);
+    // Focus that later returns to the user's window must not land on it again.
+    const restored = world.makeWindow();
+    world.setLastUserTime(0);
+    world.advance(USER_INPUT_GRACE_MS);
+    world.quiet.windowCreated(restored);
+    world.display.focus_window = restored;
+    world.runIdle();
+    assert.equal(world.display.focus_window, user);
+    // Once it stops being focused, a staged placement may veil it.
+    assert.equal(world.quiet.claim(stray, 'token-1', {staged: true}), true);
+    assert.equal(veiled(stray), true);
+});
+
+test('a window the user opens from the same application keeps its focus', () => {
+    const world = desktop();
+    const user = world.makeWindow();
+    world.display.focus_window = user;
+    world.quiet.lease('login', 600, {app_ids: ['kitty']});
+    world.setLastUserTime(world.now());
+    const opened = world.makeWindow();
+    world.quiet.windowCreated(opened);
+    world.display.focus_window = opened;
+    world.runIdle();
+    assert.equal(world.display.focus_window, opened);
+});
+
+test('an unadopted window is adopted by a click, after the hold, or when the lease ends', () => {
+    const world = desktop();
+    const user = world.makeWindow({appId: 'org.gnome.texteditor'});
+    world.display.focus_window = user;
+    world.quiet.lease('login', 600, {app_ids: ['kitty'], hold_seconds: 5});
+    world.setLastUserTime(world.now());
+    const clicked = world.makeWindow();
+    const later = world.makeWindow();
+    const ended = world.makeWindow();
+    for (const window of [clicked, later, ended])
+        world.quiet.windowCreated(window);
+    world.setEventTime(1234);
+    world.display.focus_window = clicked;
+    world.setEventTime(0);
+    world.display.focus_window = user;
+    world.display.focus_window = clicked;
+    world.runIdle();
+    assert.equal(world.display.focus_window, clicked, 'the user chose it');
+
+    world.advance(5000);
+    world.display.focus_window = later;
+    world.runIdle();
+    assert.equal(world.display.focus_window, later, 'the hold has passed');
+
+    world.quiet.lease('login', 0, {});
+    world.display.focus_window = ended;
+    world.runIdle();
+    assert.equal(world.display.focus_window, ended);
+    assert.equal(ended.connected('unmanaged'), 0);
+});
+
+test('focus that reaches a newborn before its application is known is still returned', () => {
+    const world = desktop();
+    const user = world.makeWindow({appId: 'org.gnome.texteditor'});
+    world.display.focus_window = user;
+    world.quiet.lease('login', 600, {app_ids: ['kitty']});
+    world.setLastUserTime(world.now());
+    const stray = world.makeWindow({appId: null});
+    world.quiet.windowCreated(stray);
+    world.display.focus_window = stray;
+    stray.appId = 'kitty';
+    stray.emit('notify::wm-class');
+    world.runIdle();
+    assert.equal(world.display.focus_window, user);
+});
+
 test('the user choosing a veiled window reveals it', () => {
     const world = desktop();
     world.quiet.lease('restore', 60, {app_ids: ['kitty']});
