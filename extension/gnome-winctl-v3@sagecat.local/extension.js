@@ -2177,11 +2177,6 @@ export default class GnomeWinCtlExtension extends Extension {
                 ['x', 'y', 'width', 'height'].every(key => left[field]?.[key] === right[field]?.[key]));
     }
 
-    _handoffInFlight(exceptToken = null) {
-        return [...this._requests.records.values()].some(request => request.token !== exceptToken &&
-            request.status === 'applied' && request.target.stage_before_handoff);
-    }
-
     _awaitInitialFrame(window, record) {
         if (record?.initialFramePending)
             return true;
@@ -2216,14 +2211,15 @@ export default class GnomeWinCtlExtension extends Extension {
         return true;
     }
 
+    // Staged handoffs run side by side; this resumes those a lock or a
+    // workspace switch interrupted.
     _resumeStagedHandoff() {
-        if (this._screenUnavailable() || this._handoffInFlight())
+        if (this._screenUnavailable())
             return;
-        for (const [window, record] of this._monitorRecords) {
+        for (const [window, record] of [...this._monitorRecords]) {
             if (record.deferredPlacement?.target.stage_before_handoff &&
-                !record.grabActive && !record.overviewDrag &&
-                this._applyDeferredPlacement(window, record, 'previous-handoff-settled'))
-                break;
+                !record.grabActive && !record.overviewDrag)
+                this._applyDeferredPlacement(window, record, 'previous-handoff-settled');
         }
     }
 
@@ -2459,8 +2455,7 @@ export default class GnomeWinCtlExtension extends Extension {
                 if (record)
                     record.requestToken = token;
                 const finalAlreadyPlaced = placementVerified(this._windowRecord(window), resolved);
-                const queued = stagedHandoff && allowStaging && this._handoffInFlight(token);
-                if (stagedHandoff && allowStaging && !screenUnavailable && !queued && !waitingForFrame && !finalAlreadyPlaced) {
+                if (stagedHandoff && allowStaging && !screenUnavailable && !waitingForFrame && !finalAlreadyPlaced) {
                     const active = global.workspace_manager.get_active_workspace();
                     appliedTarget = this._resolvedTarget({...intent, workspace: active.index(),
                         state: resolved.state === 'minimized' ? 'normal' : resolved.state});
@@ -2469,11 +2464,11 @@ export default class GnomeWinCtlExtension extends Extension {
                 const appliedWorkspace = global.workspace_manager.get_workspace_by_index(appliedTarget.workspace);
                 // A direct request can assign its workspace before the first
                 // frame. A staged handoff leaves the window where it can map.
-                if (!screenUnavailable && !queued && (!stagedHandoff || !waitingForFrame) &&
+                if (!screenUnavailable && (!stagedHandoff || !waitingForFrame) &&
                     window.get_workspace() !== appliedWorkspace)
                     window.change_workspace(appliedWorkspace);
                 const alreadyPlaced = placementVerified(this._windowRecord(window), appliedTarget);
-                deferred = screenUnavailable || queued || waitingForFrame || (
+                deferred = screenUnavailable || waitingForFrame || (
                     placementNeedsActiveWorkspace(window, global.workspace_manager, appliedWorkspace) && !alreadyPlaced);
                 if (deferred) {
                     if (!record)
