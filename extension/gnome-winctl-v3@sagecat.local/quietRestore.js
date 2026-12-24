@@ -58,6 +58,10 @@ export class QuietRestore {
         this._leases = new Map();
         this._veils = new Map();
         this._born = new Map();
+        // Visible newborn windows of restored applications that appeared while
+        // the user worked in another application. Focus that reaches them
+        // without user input is returned to the user's window.
+        this._unadopted = new Map();
         this._signals = [];
         this._tick = 0;
         this._refocusSource = 0;
@@ -134,6 +138,9 @@ export class QuietRestore {
         const host = this._host;
         const bornAt = host.now();
         const userInput = this._recentUserInput();
+        const focused = host.display.focus_window;
+        const focusIds = focused ? host.appIds(focused) : [];
+        const userFocus = this._userFocus;
         const record = {window, bornAt, signals: [], decided: false};
         const decide = () => {
             if (record.decided || !this.active)
@@ -146,6 +153,8 @@ export class QuietRestore {
             record.decided = true;
             if (!userInput)
                 this._veil(window, 'born');
+            else if (!ids.some(id => focusIds.includes(id)))
+                this._leaveUnadopted(window, bornAt, userFocus);
         };
         const stop = () => {
             record.decided = true;
@@ -239,6 +248,8 @@ export class QuietRestore {
         this._unwrapActivations();
         for (const {stop} of [...this._born.values()])
             stop();
+        for (const window of [...this._unadopted.keys()])
+            this._adopt(window);
         // Claimed windows stay veiled until their placement settles or the
         // claim limit; nothing else is left out of sight. The tick stops by
         // itself once nothing is veiled.
@@ -381,6 +392,43 @@ export class QuietRestore {
         return this._veils.has(window);
     }
 
+    _leaveUnadopted(window, bornAt, userFocus) {
+        if (this._unadopted.has(window))
+            return;
+        const unmanaged = window.connect('unmanaged', () => this._adopt(window));
+        this._unadopted.set(window, {bornAt, unmanaged});
+        // Focus may have reached the window before its application was known.
+        if (this._userFocus === window)
+            this._userFocus = userFocus;
+        if (this._host.display.focus_window === window)
+            this._queueRefocus();
+        this._host.log(`left window ${window.get_id()} visible without focus: born during user input elsewhere`);
+    }
+
+    // An unadopted window keeps that status for the hold period, while the
+    // restore can still claim it; the user's own click adopts it at once.
+    _unadoptedNow(window) {
+        const record = this._unadopted.get(window);
+        if (!record)
+            return false;
+        if (this._host.now() - record.bornAt < this._holdMs())
+            return true;
+        this._adopt(window);
+        return false;
+    }
+
+    _adopt(window) {
+        const record = this._unadopted.get(window);
+        if (!record)
+            return;
+        this._unadopted.delete(window);
+        try {
+            window.disconnect(record.unmanaged);
+        } catch {
+            // An unmanaged window may already have dropped its handlers.
+        }
+    }
+
     _onFocusChanged() {
         const host = this._host;
         const focus = host.display.focus_window;
@@ -388,6 +436,7 @@ export class QuietRestore {
             // The user chose this window: reveal it if it was veiled.
             if (focus) {
                 this._userFocus = focus;
+                this._adopt(focus);
                 if (this._veils.has(focus))
                     this._unveil(focus, 'user');
             }
@@ -396,7 +445,7 @@ export class QuietRestore {
         // Focus that arrives with a reverted activation is not the user's.
         if (!focus || this._revertSource)
             return;
-        if (!this._owned(focus)) {
+        if (!this._owned(focus) && !this._unadoptedNow(focus)) {
             this._userFocus = focus;
             return;
         }
@@ -416,7 +465,8 @@ export class QuietRestore {
     _usable(window) {
         try {
             return Boolean(window && window.get_compositor_private() && window.get_workspace() &&
-                !this._owned(window) && window.get_workspace() === this._host.workspaceManager.get_active_workspace());
+                !this._owned(window) && !this._unadoptedNow(window) &&
+                window.get_workspace() === this._host.workspaceManager.get_active_workspace());
         } catch {
             return false;
         }
@@ -425,7 +475,7 @@ export class QuietRestore {
     _refocus() {
         const host = this._host;
         const focus = host.display.focus_window;
-        if (!focus || !this._owned(focus))
+        if (!focus || (!this._owned(focus) && !this._unadoptedNow(focus)))
             return;
         const time = host.actionTime();
         const target = this._usable(this._userFocus) ? this._userFocus : host.mostRecentWindow(window => this._usable(window));
