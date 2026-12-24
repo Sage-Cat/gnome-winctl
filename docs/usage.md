@@ -100,8 +100,9 @@ the user's windows.
 The lease also returns keyboard focus that a veiled window takes without user
 input, dismisses its attention notifications, and returns to the user's workspace
 when an application activates a window elsewhere. Switches by the user, the Shell
-or other extensions are kept. The workspace guard stops after 30 returns in one
-lease. Staging still happens on the active workspace, because Mutter 46 applies
+or other extensions are kept. After 30 returns within a minute the workspace
+guard pauses until older returns age out of that minute, so a long restore never
+exhausts it while an application that keeps activating cannot flicker the desktop. Staging still happens on the active workspace, because Mutter 46 applies
 monitor moves and maximize only to mapped windows.
 
 ## Request a close for one window

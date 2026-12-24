@@ -21,7 +21,12 @@ unexplained move becomes the new intent after a short topology-event grace;
 Mutter does not expose enough provenance to distinguish it safely from a move
 made by a tiling extension.
 
-Locking freezes anchors. Unlock and `monitors-changed` start a debounced,
+Locking freezes anchors. Just before the screen blanks or locks, while every
+monitor still shows the user's arrangement, an anchor that disagrees with its
+window's monitor is replaced by that monitor unless the window was displaced by
+a topology change or behind the shield, or a placement, grab or recovery owns it.
+A verified placement also records the monitor it was verified on. Restore log
+lines name the anchor's connector. Unlock and `monitors-changed` start a debounced,
 retry-bounded recovery transaction. Mutter does not reliably apply monitor
 moves to unmapped windows on inactive workspaces, so those placements remain
 durably pending and their anchors cannot be overwritten by late compositor
