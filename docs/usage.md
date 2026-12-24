@@ -88,7 +88,9 @@ gnome-winctl quiet --token login --seconds 0
 While any lease is current, a new normal window of a listed application is
 veiled before its first frame: it is transparent, ignores pointer input and keeps
 no keyboard focus. A window born within three seconds of the user's own key,
-button or touch input is the user's and stays visible. Staged placements also
+button or touch input stays visible. It keeps focus only if the user was in the
+same application; otherwise focus it takes without user input returns to the
+user's window until the user selects it or `--hold` passes. Staged placements also
 veil a window the user is not using. A veiled window is revealed when its
 placement settles, after `--hold` seconds unclaimed (default 90), when the last
 lease ends, or when the user selects it. A placement that never settles is
