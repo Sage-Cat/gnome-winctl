@@ -5,6 +5,7 @@ import {
     CLAIM_LIMIT_MS,
     DEFAULT_HOLD_MS,
     MAX_WORKSPACE_REVERTS,
+    WORKSPACE_REVERT_WINDOW_MS,
     QuietRestore,
     TICK_MS,
     USER_INPUT_GRACE_MS,
@@ -560,19 +561,41 @@ test('an application activation elsewhere returns to the user workspace without 
     assert.equal(world.proto.activate_with_focus, original.activate_with_focus);
 });
 
-test('the workspace guard stands down after repeated activations', () => {
+test('the workspace guard pauses for the rest of a minute after repeated activations', () => {
     const world = desktop();
     const original = {...world.proto};
-    world.quiet.lease('restore', 60, {});
+    world.quiet.lease('restore', 600, {});
     for (let attempt = 0; attempt < MAX_WORKSPACE_REVERTS; attempt++) {
         original.activate.call(world.workspaces[1], 0);
         world.runIdle();
         assert.equal(world.manager.get_active_workspace(), world.workspaces[0]);
+        world.advance(100);
     }
     original.activate.call(world.workspaces[1], 0);
     world.runIdle();
     assert.equal(world.manager.get_active_workspace(), world.workspaces[1]);
-    assert.ok(world.logs.some(line => line.includes('stopped')));
+    assert.ok(world.logs.some(line => line.includes('paused')));
+
+    // The user works on the activated workspace; once the burst ages out of
+    // the minute, the guard protects that workspace again.
+    world.advance(WORKSPACE_REVERT_WINDOW_MS);
+    original.activate.call(world.workspaces[2], 0);
+    world.runIdle();
+    assert.equal(world.manager.get_active_workspace(), world.workspaces[1]);
+    assert.ok(world.logs.some(line => line.includes('resumed')));
+});
+
+test('activations spread over a long restore never exhaust the workspace guard', () => {
+    const world = desktop();
+    const original = {...world.proto};
+    world.quiet.lease('restore', 600, {});
+    for (let attempt = 0; attempt < MAX_WORKSPACE_REVERTS * 3; attempt++) {
+        original.activate.call(world.workspaces[1], 0);
+        world.runIdle();
+        assert.equal(world.manager.get_active_workspace(), world.workspaces[0]);
+        world.advance(WORKSPACE_REVERT_WINDOW_MS / MAX_WORKSPACE_REVERTS + 10);
+    }
+    assert.ok(!world.logs.some(line => line.includes('paused')));
 });
 
 test('a removed user workspace is not restored', () => {
