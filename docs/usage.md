@@ -63,12 +63,12 @@ undo a placement already applied.
 Restore clients that require an inactive-workspace handoff can submit a JSON
 `--target-json` with `stage_before_handoff: true`. This requires the advertised
 `staged_placement_handoff` capability. GNOME keeps the complete final target and
-returns `handoff_owned: true` with its receipt. It queues active resize work,
-waits for a new window's first nonzero frame, then verifies the saved monitor,
-workspace, geometry and state. For a normal window, it observes the size
+returns `handoff_owned: true` with its receipt. Staged handoffs of different
+windows run side by side. Each waits for its window's first nonzero frame, then
+verifies the saved monitor, workspace, geometry and state. For a normal window, it observes the size
 acknowledgement, corrects a late position offset at most once without issuing
 another resize, and requires a stable frame before handoff. A workspace switch
-during staging returns the same final intent to the queue on the active workspace;
+during staging stages the same final intent again on the newly active workspace;
 GNOME does not activate workspaces. The request stays pending across screen locking
 without moving or exposing the client behind the lock. The same token resumes
 after unlock; caller timeouts do not discard or recreate its final destination.
@@ -85,25 +85,12 @@ gnome-winctl quiet --token login --seconds 60 --app-id kitty --app-id google-chr
 gnome-winctl quiet --token login --seconds 0
 ```
 
-While any lease is current, a new normal window of a listed application is
-veiled before its first frame: it is transparent, ignores pointer input and keeps
-no keyboard focus. A window born within three seconds of the user's own key,
-button or touch input stays visible. It keeps focus only if the user was in the
-same application; otherwise focus it takes without user input returns to the
-user's window until the user selects it or `--hold` passes. Staged placements also
-veil a window the user is not using. A veiled window is revealed when its
-placement settles, after `--hold` seconds unclaimed (default 90), when the last
-lease ends, or when the user selects it. A placement that never settles is
-revealed after two minutes. A window revealed on the active workspace goes below
-the user's windows.
-
-The lease also returns keyboard focus that a veiled window takes without user
-input, dismisses its attention notifications, and returns to the user's workspace
-when an application activates a window elsewhere. Switches by the user, the Shell
-or other extensions are kept. After 30 returns within a minute the workspace
-guard pauses until older returns age out of that minute, so a long restore never
-exhausts it while an application that keeps activating cannot flicker the desktop. Staging still happens on the active workspace, because Mutter 46 applies
-monitor moves and maximize only to mapped windows.
+While any lease is current, windows that a listed application opens do not
+announce themselves with "is ready" notifications. Nothing else changes: the
+windows stay visible and clickable, and GNOME keeps deciding keyboard focus and
+the active workspace. Staging happens on the active workspace, because Mutter 46
+applies monitor moves and maximize only to mapped windows, so a restored window
+can appear there briefly before its handoff.
 
 ## Request a close for one window
 
