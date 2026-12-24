@@ -142,12 +142,11 @@ def parser() -> argparse.ArgumentParser:
     cancel = commands.add_parser("cancel", help="cancel a pending expectation")
     cancel.add_argument("token")
 
-    quiet = commands.add_parser("quiet", help="keep restored windows out of the user's way during a lease")
+    quiet = commands.add_parser("quiet", help="silence 'is ready' notifications of restored windows during a lease")
     quiet.add_argument("--token", required=True, help="lease owner; each concurrent restore uses its own")
     quiet.add_argument("--seconds", required=True, type=float, help="lease length up to 600; 0 ends it")
     quiet.add_argument("--app-id", action="append", default=[], dest="app_ids", metavar="ID",
-                       help="application whose new windows stay veiled until placed (repeatable)")
-    quiet.add_argument("--hold", type=float, metavar="SECONDS", help="how long an unclaimed new window stays veiled")
+                       help="application whose new windows do not announce themselves (repeatable)")
     return root
 
 
@@ -193,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "cancel":
             result = {"token": args.token, "cancelled": cancel_expectation(args.token)}
         elif args.command == "quiet":
-            result = quiet_restore(args.token, args.seconds, app_ids=args.app_ids, hold_seconds=args.hold)
+            result = quiet_restore(args.token, args.seconds, app_ids=args.app_ids)
         else:
             raise ValueError(f"unknown command: {args.command}")
     except (ValueError, WinCtlError) as error:

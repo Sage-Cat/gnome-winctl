@@ -1,4 +1,3 @@
-import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
@@ -405,7 +404,6 @@ export default class GnomeWinCtlExtension extends Extension {
         if (this._ownerId)
             release(() => Gio.bus_unown_name(this._ownerId));
         this._ownerId = 0;
-        // Nothing may stay veiled or guarded once the service is gone.
         release(() => this._quiet?.disable());
         this._quiet = null;
         release(() => this._displayConfigCancellable?.cancel());
@@ -454,7 +452,7 @@ export default class GnomeWinCtlExtension extends Extension {
         this._mutterSettings = null;
     }
 
-    // Quiet restoration is cosmetic; it must never break tracking or placement.
+    // Quiet restoration only hides notifications; it must never break tracking or placement.
     _quietly(action) {
         try {
             action();
@@ -464,37 +462,11 @@ export default class GnomeWinCtlExtension extends Extension {
     }
 
     _createQuietRestore() {
-        const inputEvents = new Set([Clutter.EventType.BUTTON_PRESS, Clutter.EventType.KEY_PRESS,
-            Clutter.EventType.TOUCH_BEGIN]);
         return new QuietRestore({
             display: global.display,
-            workspaceManager: global.workspace_manager,
-            windowManager: Main.wm,
-            stage: global.stage,
-            workspaceProto: Meta.Workspace.prototype,
             appIds,
-            isCandidate: window => window.get_window_type() === Meta.WindowType.NORMAL &&
-                !window.get_transient_for() && !window.is_override_redirect(),
-            mostRecentWindow: predicate => global.display.get_tab_list(
-                Meta.TabList.NORMAL, global.workspace_manager.get_active_workspace()).find(predicate) ?? null,
-            // Valid only while Mutter or Clutter dispatches an input event.
-            eventTime: () => global.get_current_time(),
-            // Event timestamps are 32-bit monotonic milliseconds.
-            serverNow: () => Math.floor(GLib.get_monotonic_time() / 1000) >>> 0,
-            actionTime: () => global.display.get_current_time_roundtrip(),
-            isUserInputEvent: event => inputEvents.has(event.type()),
-            isSettled: token => {
-                const status = this._requests.get(token).status;
-                return status === 'unknown' || TERMINAL_PLACEMENT_STATES.has(status);
-            },
             now: () => Math.floor(GLib.get_monotonic_time() / 1000),
             timeout: (ms, callback) => this._timeout(GLib.PRIORITY_DEFAULT, ms, callback),
-            // Runs before input and redraw, so a refocus lands before keystrokes.
-            idle: callback => {
-                const epoch = this._enableEpoch;
-                return GLib.idle_add(GLib.PRIORITY_HIGH, () =>
-                    this._enableEpoch === epoch ? callback() : GLib.SOURCE_REMOVE);
-            },
             removeSource: id => GLib.source_remove(id),
             log: message => console.log(`gnome-winctl: ${message}`),
         });
@@ -2444,7 +2416,6 @@ export default class GnomeWinCtlExtension extends Extension {
             }
             if (previous && previous !== token)
                 this._requests.update(previous, 'cancelled', {message: 'superseded by a newer explicit placement'});
-            this._quietly(() => this._quiet?.claim(window, token, {staged: stagedHandoff}));
             const record = this._beginExplicitPlacement(window, resolved.monitor_intent);
             const waitingForFrame = record?.initialFramePending === true;
             let deferred = false;
