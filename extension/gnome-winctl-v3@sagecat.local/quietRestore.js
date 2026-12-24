@@ -15,7 +15,10 @@ export const DEFAULT_HOLD_MS = 90 * 1000;
 // A placement that never settles cannot keep its window veiled longer.
 export const CLAIM_LIMIT_MS = 120 * 1000;
 export const TICK_MS = 250;
+// Bursts of activations from restored windows are reverted; an application
+// that keeps activating is left alone until the minute's count drops again.
 export const MAX_WORKSPACE_REVERTS = 30;
+export const WORKSPACE_REVERT_WINDOW_MS = 60 * 1000;
 
 function normalizeAppId(value) {
     const normalized = String(value ?? '').trim().toLowerCase();
@@ -69,6 +72,8 @@ export class QuietRestore {
         this._jsActivations = 0;
         this._reverting = false;
         this._reverts = 0;
+        this._revertTimes = [];
+        this._guardPaused = false;
         this._userFocus = null;
         this._revertFocus = null;
         this._userWorkspace = null;
@@ -216,6 +221,8 @@ export class QuietRestore {
     _begin() {
         const host = this._host;
         this._reverts = 0;
+        this._revertTimes = [];
+        this._guardPaused = false;
         this._userFocus = host.display.focus_window ?? null;
         this._userWorkspace = host.workspaceManager.get_active_workspace();
         const connect = (object, signal, callback) => this._signals.push([object, object.connect(signal, callback)]);
@@ -520,15 +527,23 @@ export class QuietRestore {
         }
         if (active === this._userWorkspace || this._revertSource)
             return;
-        if (this._reverts >= MAX_WORKSPACE_REVERTS) {
-            if (this._reverts++ === MAX_WORKSPACE_REVERTS)
-                host.log('workspace guard stopped after repeated activation requests');
+        const now = host.now();
+        this._revertTimes = this._revertTimes.filter(at => now - at < WORKSPACE_REVERT_WINDOW_MS);
+        if (this._revertTimes.length >= MAX_WORKSPACE_REVERTS) {
+            if (!this._guardPaused)
+                host.log(`workspace guard paused after ${MAX_WORKSPACE_REVERTS} activation requests within a minute`);
+            this._guardPaused = true;
             this._userWorkspace = active;
             return;
+        }
+        if (this._guardPaused) {
+            this._guardPaused = false;
+            host.log('workspace guard resumed');
         }
         // An application activated a window elsewhere without user input.
         // Mutter moves focus only after this signal.
         this._reverts += 1;
+        this._revertTimes.push(now);
         this._revertFocus = this._userFocus;
         this._suppressAnimations();
         this._revertSource = host.idle(() => {
