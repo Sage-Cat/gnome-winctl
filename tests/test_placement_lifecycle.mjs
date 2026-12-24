@@ -1000,6 +1000,23 @@ test('lock between configure and handoff resumes the same final receipt after ho
     assert.equal(f.maximizes(), 1);
 });
 
+test('every staged handoff interrupted by a lock resumes together', () => {
+    const f = fixture();
+    const secondWindow = {...f.window, geometry: {...f.window.geometry}};
+    f.extension._screenUnavailable = () => true;
+    const first = f.extension._applyPlacement(f.window, {...target, stage_before_handoff: true});
+    const second = f.extension._applyPlacement(secondWindow, {...target, stage_before_handoff: true});
+    assert.deepEqual([first.status, second.status], ['deferred', 'deferred']);
+    f.extension._screenUnavailable = () => false;
+    f.extension._resumeStagedHandoff();
+    for (const token of [first.token, second.token])
+        assert.equal(f.extension._requests.get(token).status, 'applied');
+    for (let i = 0; i < 14; i++) f.tick();
+    for (const token of [first.token, second.token])
+        assert.equal(f.extension._requests.get(token).status, 'verified');
+    assert.deepEqual([f.window.workspace.index(), secondWindow.workspace.index()], [1, 1]);
+});
+
 test('cancelled or superseded locked handoff cannot replay after unlock', () => {
     for (const cancel of [true, false]) {
         const f = coveredClient();
@@ -1015,22 +1032,23 @@ test('cancelled or superseded locked handoff cannot replay after unlock', () => 
     }
 });
 
-test('concurrent handoffs serialize active resizing and retain queued final targets', () => {
+test('concurrent handoffs stage side by side and each reaches its own final target', () => {
     const f = fixture();
     const secondWindow = {...f.window, geometry: {...f.window.geometry}};
     const first = f.extension._applyPlacement(f.window, {...target, stage_before_handoff: true});
     const second = f.extension._applyPlacement(secondWindow, {...target, stage_before_handoff: true});
-    assert.equal(second.status, 'deferred');
-    assert.equal(secondWindow.monitor, 0);
+    assert.equal(first.status, 'applied');
+    assert.equal(second.status, 'applied', 'the second handoff does not wait for the first');
+    assert.equal(secondWindow.monitor, 1);
     const retry = f.extension._applyPlacement(secondWindow, {...target, stage_before_handoff: true});
-    assert.equal(retry.token, second.token, 'queued retries keep the original observable receipt');
-    f.tick();
-    assert.equal(secondWindow.monitor, 0, 'the first final handoff still owns active staging');
+    assert.equal(retry.token, second.token, 'retries keep the original observable receipt');
     for (let i = 0; i < 14; i++) f.tick();
     for (const token of [first.token, second.token])
         assert.equal(f.extension._requests.get(token).status, 'verified');
-    assert.equal(secondWindow.workspace.index(), 1);
-    assert.equal(secondWindow.monitor, 1);
+    for (const window of [f.window, secondWindow]) {
+        assert.equal(window.workspace.index(), 1);
+        assert.equal(window.monitor, 1);
+    }
 });
 
 test('maximize waits for a settled normal frame without demanding impossible normal dimensions', () => {

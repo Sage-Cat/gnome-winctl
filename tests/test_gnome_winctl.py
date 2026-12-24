@@ -302,11 +302,11 @@ class CliTests(unittest.TestCase):
         with patch("gnome_winctl.client._run", return_value="('{\"token\": \"login\", \"active\": true}',)") as run, \
                 patch("gnome_winctl.cli._print") as printed:
             self.assertEqual(main(["quiet", "--token", "login", "--seconds", "60.4", "--app-id", "kitty",
-                                   "--app-id", "google-chrome", "--app-id", "kitty", "--hold", "30", "--json"]), 0)
+                                   "--app-id", "google-chrome", "--app-id", "kitty", "--json"]), 0)
         command = run.call_args.args[0]
         self.assertEqual(command[command.index("--method") + 1], "org.sagecat.GnomeWinCtl1.QuietRestore")
         self.assertEqual(command[-3:-1], ["login", "60"])
-        self.assertEqual(json.loads(command[-1]), {"app_ids": ["google-chrome", "kitty"], "hold_seconds": 30.0})
+        self.assertEqual(json.loads(command[-1]), {"app_ids": ["google-chrome", "kitty"]})
         self.assertEqual(printed.call_args.args[0], {"token": "login", "active": True, "ok": True})
 
     def test_quiet_lease_end_sends_zero_seconds(self):
