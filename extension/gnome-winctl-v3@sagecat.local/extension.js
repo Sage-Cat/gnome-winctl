@@ -9,6 +9,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
     MonitorChangeAction,
     anchorHasPhysicalIdentity,
+    anchorLabel,
     applyDisplayConfigIdentities,
     canRecoverBehindShield,
     captureMonitorAnchor,
@@ -347,6 +348,7 @@ export default class GnomeWinCtlExtension extends Extension {
             source: 0,
             wakeRequested: false,
         };
+        this._screenWasUnavailable = this._screenUnavailable();
         this._workspaceSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.wm.preferences'});
         this._mutterSettings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
         this._quiet = this._createQuietRestore();
@@ -821,6 +823,61 @@ export default class GnomeWinCtlExtension extends Extension {
             record.workspaceRecoveryPending = false;
             record.restoreTimes = [];
             record.suspendedUntil = 0;
+            record.displaced = false;
+        }
+    }
+
+    _noteDisplacement(window, record, monitors = this._monitors()) {
+        const anchored = monitorForAnchor(record.anchor, monitors);
+        record.displaced = !anchored || anchored.index !== window.get_monitor();
+    }
+
+    // Before the screen blanks or locks, every monitor still shows the user's
+    // arrangement. An anchor that disagrees with it without a displacement is
+    // stale, and wake recovery must not move the window to it.
+    _syncAnchorsBeforeLock() {
+        if (this._recovery?.active || !this._displayConfigCacheValid || !this._monitorRecords)
+            return;
+        const monitors = this._monitors();
+        for (const [window, record] of this._monitorRecords) {
+            if (record.displaced || record.explicitDepth > 0 || record.grabActive ||
+                record.overviewDrag || record.pendingMove || record.placementIntent ||
+                record.deferredPlacement || record.restoring || record.settling)
+                continue;
+            const anchored = monitorForAnchor(record.anchor, monitors);
+            const current = monitors.find(monitor => monitor.index === window.get_monitor());
+            if (!anchored || !current || anchored.index === current.index)
+                continue;
+            const anchor = captureMonitorAnchor(current);
+            console.log(
+                `gnome-winctl: anchor of stable=${window.get_stable_sequence()} follows its window ` +
+                `from ${anchorLabel(record.anchor)} to ${anchorLabel(anchor)} before the screen locks`
+            );
+            this._setRecordAnchor(window, record, anchor, true);
+        }
+    }
+
+    // A verified placement proves the monitor the window is on.
+    _adoptVerifiedMonitor(window, observed, target) {
+        const record = this._monitorRecords?.get(window);
+        if (!record || record.grabActive || record.overviewDrag)
+            return;
+        try {
+            const monitors = this._monitors();
+            const current = monitors.find(monitor => monitor.index === observed?.monitor);
+            if (!current)
+                return;
+            const anchor = captureMonitorAnchor(current);
+            const intended = target?.monitor_intent ? monitorForAnchor(target.monitor_intent, monitors) : null;
+            if (intended && intended.index !== current.index) {
+                console.warn(
+                    `gnome-winctl: placement of stable=${window.get_stable_sequence()} verified on ` +
+                    `${anchorLabel(anchor)}, not its intent ${anchorLabel(target.monitor_intent)}`
+                );
+            }
+            this._setRecordAnchor(window, record, anchor, true);
+        } catch (error) {
+            console.warn(`gnome-winctl: verified monitor was not recorded: ${error.message}`);
         }
     }
 
@@ -914,6 +971,9 @@ export default class GnomeWinCtlExtension extends Extension {
             placementIntent: null,
             deferredPlacement: null,
             workspaceRecoveryPending: false,
+            // The window left its anchor through a topology change or while
+            // the desktop could not commit; only recovery may resolve that.
+            displaced: false,
             grabFrozen: false,
             overviewFrozen: false,
         };
@@ -1123,8 +1183,10 @@ export default class GnomeWinCtlExtension extends Extension {
         if (!record)
             return;
         if (this._screenUnavailable() || record.grabFrozen || record.overviewFrozen ||
-            record.overviewCancelled)
+            record.overviewCancelled) {
+            this._noteDisplacement(window, record);
             return;
+        }
         const monitors = this._monitors();
         const current = monitors.find(monitor => monitor.index === window.get_monitor());
         const anchored = monitorForAnchor(record.anchor, monitors);
@@ -1160,6 +1222,7 @@ export default class GnomeWinCtlExtension extends Extension {
             return;
         }
         if (action === MonitorChangeAction.KEEP) {
+            record.displaced = false;
             this._cancelStableMonitorCommit(window, record, false);
             if (pending) {
                 this._cancelRecordSource(record, 'pendingSource');
@@ -1171,6 +1234,7 @@ export default class GnomeWinCtlExtension extends Extension {
             return;
         }
         if (action === MonitorChangeAction.DEFER) {
+            this._noteDisplacement(window, record, monitors);
             if (this._recovery?.active && !this._screenUnavailable())
                 this._scheduleRecovery(RECOVERY_SETTLE_MS);
             return;
@@ -1336,6 +1400,10 @@ export default class GnomeWinCtlExtension extends Extension {
     }
 
     _onScreenShieldChanged(signal) {
+        const unavailable = this._screenUnavailable();
+        if (unavailable && !this._screenWasUnavailable)
+            this._syncAnchorsBeforeLock();
+        this._screenWasUnavailable = unavailable;
         if (this._screenUnavailable()) {
             for (const [window, record] of this._monitorRecords ?? []) {
                 const request = this._requests.get(record.requestToken);
@@ -1380,6 +1448,8 @@ export default class GnomeWinCtlExtension extends Extension {
             if (workspaceRecoveryStartsPending(window, global.workspace_manager))
                 record.workspaceRecoveryPending = true;
             this._cancelRecordSource(record, 'restoreSource');
+            if (record.commitSource)
+                this._noteDisplacement(window, record);
             this._cancelRecordSource(record, 'commitSource');
             if (record.settling)
                 this._cancelSettling(record);
@@ -1584,7 +1654,8 @@ export default class GnomeWinCtlExtension extends Extension {
         record.restoreTimes.push(GLib.get_monotonic_time());
         console.warn(
             `gnome-winctl: restored stable=${window.get_stable_sequence()} ` +
-            `pid=${window.get_pid()} from=${from} to=${target.index} reason=${reason}`
+            `pid=${window.get_pid()} from=${from} to=${target.index} ` +
+            `anchor=${anchorLabel(record.anchor)} reason=${reason}`
         );
         record.restoringSource = this._timeout(
             GLib.PRIORITY_DEFAULT,
@@ -2306,6 +2377,7 @@ export default class GnomeWinCtlExtension extends Extension {
                         this._retrySources.delete(source);
                         return GLib.SOURCE_REMOVE;
                     }
+                    this._adoptVerifiedMonitor(window, current, fresh);
                     this._requests.update(token, 'verified', {window: current, deferred: false});
                 } else if (++attempts < VERIFY_MAX_ATTEMPTS && this._enableEpoch === epoch) {
                     return GLib.SOURCE_CONTINUE;

@@ -127,6 +127,17 @@ function fallbackMatches(expected, monitor) {
         Number(monitor.scale ?? 1) === expected.scale;
 }
 
+// A short physical name for logs: connector first, then the fallback index.
+export function anchorLabel(anchor) {
+    const member = physicalIdentities(anchor ?? {})[0];
+    if (member?.connector)
+        return member.connector;
+    if (member?.serial)
+        return `serial ${member.serial}`;
+    const index = anchor?.fallback?.index;
+    return Number.isInteger(index) && index >= 0 ? `index ${index}` : 'unknown';
+}
+
 export function monitorForAnchor(anchor, monitors) {
     if (!anchor || !Array.isArray(monitors) || !monitors.length)
         return null;
