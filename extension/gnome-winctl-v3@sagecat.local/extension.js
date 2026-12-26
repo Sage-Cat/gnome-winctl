@@ -102,7 +102,6 @@ const CLOSE_REFUSALS = {
     ambiguous_id: 'the window ID is ambiguous',
     workspace_changed: 'the window is no longer on the requested workspace',
     pid_changed: 'the window no longer has the requested PID',
-    workspace_blocked: 'the workspace contains an unlisted window or dialog',
     unsupported_window: 'only normal managed windows can be closed',
     sticky: 'the window is visible on all workspaces',
     transient: 'the window is a transient or has a transient child',
@@ -380,10 +379,9 @@ export default class GnomeWinCtlExtension extends Extension {
             timeout: (ms, callback) => this._timeout(GLib.PRIORITY_DEFAULT, ms, callback),
             removeSource: id => GLib.source_remove(id),
             log: message => console.log(`gnome-winctl: ${message}`),
-            // A reconnect pass waits for the end of a restore.
             ended: () => {
                 if (this._enableEpoch)
-                    this._runReconnectPass();
+                    this._onLeaseEnd();
             },
         });
     }
@@ -400,10 +398,27 @@ export default class GnomeWinCtlExtension extends Extension {
             this._screenShieldSignals.push(shield.connect(signal, () => this._onScreenShieldChanged()));
     }
 
+    // An unlock changes no display: waiting moves and a pending pass just follow.
     _onScreenShieldChanged() {
-        // Waiting moves and the reconnect pass follow once the desktop is back.
-        if (!this._screenUnavailable())
-            this._onMonitorsChanged();
+        if (this._screenUnavailable())
+            return;
+        this._flushWaiting();
+        this._runReconnectPass();
+    }
+
+    // What the lease held back follows now; an unreadable monitor counts as missing.
+    _onLeaseEnd() {
+        for (const [window, record] of this._records) {
+            const target = record.target;
+            if (!target?.waiting)
+                continue;
+            if (target.monitor && !this._identitiesKnown())
+                target.anyway = true;
+            this._issueWaiting(window, record);
+            if (target.waiting && !record.ready)
+                this._quietly(() => this._quiet.moving(window, target.workspace, false, record.shown));
+        }
+        this._runReconnectPass();
     }
 
     _onMonitorsChanged() {
@@ -462,16 +477,40 @@ export default class GnomeWinCtlExtension extends Extension {
                     for (const actor of global.get_window_actors())
                         this._trackWindow(actor.meta_window, true);
                 }
-                if (!this._reconnect.settling)
-                    this._upgradeMonitorIdentities();
-                else if (!this._reconnect.source)
-                    this._settleDisplays();
+                this._upgradeMonitorIdentities();
+                if (this._reconnect.settling) {
+                    if (!this._reconnect.source)
+                        this._settleDisplays();
+                } else if (this._identitiesKnown()) {
+                    // Only with identities, so that this never starts another read.
+                    this._flushWaiting();
+                    this._runReconnectPass();
+                }
             },
         );
     }
 
+    // DisplayConfig matches the monitors of the Shell, which may be newer or older.
+    _identitiesKnown() {
+        const logical = this._displayConfigMonitors;
+        const layout = Main.layoutManager.monitors;
+        return this._displayConfigCacheValid && !this._displayConfigRefreshing &&
+            logical.length === layout.length &&
+            layout.every(monitor => logical.some(item => item.x === monitor.x && item.y === monitor.y));
+    }
+
+    // Whoever needs identities that are unknown starts a new read.
+    _useIdentities() {
+        if (this._identitiesKnown())
+            return true;
+        if (!this._displayConfigRefreshing)
+            this._refreshDisplayConfig();
+        return false;
+    }
+
+    // An anchor known by position only gets its identity while no display changed.
     _upgradeMonitorIdentities() {
-        if (!this._displayConfigCacheValid)
+        if (!this._identitiesKnown() || this._reconnect.pending)
             return;
         const monitors = this._monitors();
         for (const record of this._records.values()) {
@@ -505,7 +544,7 @@ export default class GnomeWinCtlExtension extends Extension {
         if (record)
             return record;
         record = {
-            anchor: null, displaced: false, shown, ready: shown, later: 0, commit: 0,
+            anchor: null, shown, ready: shown, later: 0, commit: 0,
             target: null, visible: 0, actor: null, actorSignals: [],
             dragging: false, dragCancelled: false, moving: false, signals: [],
         };
@@ -568,12 +607,6 @@ export default class GnomeWinCtlExtension extends Extension {
         if (!monitor)
             return;
         record.anchor = captureMonitorAnchor(monitor);
-        record.displaced = false;
-    }
-
-    _offAnchor(window, record) {
-        return Boolean(record.anchor) &&
-            monitorForAnchor(record.anchor, this._monitors())?.index !== window.get_monitor();
     }
 
     _cancelCommit(record) {
@@ -614,14 +647,29 @@ export default class GnomeWinCtlExtension extends Extension {
                 }),
             ];
         }
-        if (target.waiting || target.displaced || this._screenUnavailable() || !record.actor?.visible)
+        if (target.waiting || this._screenUnavailable() || !record.actor?.visible)
             return;
         record.visible = this._timeout(GLib.PRIORITY_DEFAULT, TARGET_VISIBLE_MS, () => {
             record.visible = 0;
-            if (!this._screenUnavailable())
+            if (this._screenUnavailable())
+                return GLib.SOURCE_REMOVE;
+            if (target.displaced) {
+                // The size the window took on the primary monitor, to tell a later change.
+                const {width, height} = window.get_frame_rect();
+                target.given.size ??= {width, height};
+            } else {
                 this._dropTarget(record);
+            }
             return GLib.SOURCE_REMOVE;
         });
+    }
+
+    // Whether a displaced window still has the state and size the mover gave it.
+    _asGiven(window, {state, size}) {
+        if (stateOf(window) !== state)
+            return false;
+        const frame = window.get_frame_rect();
+        return state !== 'normal' || !size || frame.width === size.width && frame.height === size.height;
     }
 
     _onDragBegin(window) {
@@ -639,26 +687,25 @@ export default class GnomeWinCtlExtension extends Extension {
         if (!record?.dragging)
             return;
         record.dragging = false;
-        if (!record.dragCancelled && !this._screenUnavailable() && !this._reconnect.settling)
+        if (!record.dragCancelled && !this._screenUnavailable())
             this._rememberMonitor(window, record);
     }
 
     // A change that neither a requested move nor the displays caused is yours.
     _onWindowMonitorChanged(window, record) {
-        if (!record.ready || record.moving || record.dragging ||
+        if (!record.ready || record.moving || record.dragging || this._screenUnavailable() ||
             record.target && !record.target.waiting && window.get_monitor() === record.target.sent)
             return;
-        if (this._screenUnavailable() || this._reconnect.settling) {
-            record.displaced = this._offAnchor(window, record);
+        // While the displays settle, GNOME moves windows about; your shortcuts
+        // move only the focused one.
+        if (this._reconnect.settling && window !== global.display.focus_window)
             return;
-        }
-        // GNOME may report a moved window before the display change behind it.
+        // GNOME may report a moved window before the display change behind it,
+        // which then cancels this.
         this._cancelCommit(record);
         record.commit = this._timeout(GLib.PRIORITY_DEFAULT, TOPOLOGY_EVENT_GRACE_MS, () => {
             record.commit = 0;
-            if (this._screenUnavailable() || this._reconnect.settling) {
-                record.displaced = this._offAnchor(window, record);
-            } else {
+            if (!this._screenUnavailable()) {
                 this._rememberMonitor(window, record);
                 this._dropTarget(record);
             }
@@ -668,22 +715,22 @@ export default class GnomeWinCtlExtension extends Extension {
 
     _onWindowWorkspaceChanged(window, record) {
         if (!record.ready || record.moving || !record.target || window.is_on_all_workspaces() ||
-            this._screenUnavailable() || this._reconnect.settling)
+            this._screenUnavailable())
             return;
-        if (this._workspaceName(window.get_workspace()?.index()) !== record.target.workspace)
-            this._dropTarget(record);
+        if (this._workspaceName(window.get_workspace()?.index()) === record.target.workspace)
+            return;
+        // You moved a displaced window: it stays on the monitor it is on.
+        if (record.target.displaced)
+            this._rememberMonitor(window, record);
+        this._dropTarget(record);
     }
 
     _beginReconnect() {
         const reconnect = this._reconnect;
         reconnect.settling = true;
         reconnect.pending = true;
-        for (const [window, record] of this._records) {
-            if (record.commit) {
-                this._cancelCommit(record);
-                record.displaced = this._offAnchor(window, record);
-            }
-        }
+        for (const record of this._records.values())
+            this._cancelCommit(record);
         if (reconnect.source)
             GLib.source_remove(reconnect.source);
         reconnect.source = this._timeout(GLib.PRIORITY_DEFAULT, RECONNECT_SETTLE_MS, () => {
@@ -701,29 +748,44 @@ export default class GnomeWinCtlExtension extends Extension {
             // Monitor numbers may have changed under the moves already issued.
             if (record.target && !record.target.waiting)
                 record.target.sent = window.get_monitor();
+        }
+        this._flushWaiting();
+        this._runReconnectPass();
+    }
+
+    _flushWaiting() {
+        for (const [window, record] of this._records) {
             this._issueWaiting(window, record);
             this._watchTarget(window, record);
         }
-        this._runReconnectPass();
     }
 
     // Move every displaced window back once, over all workspaces.
     _runReconnectPass() {
         const reconnect = this._reconnect;
-        if (!reconnect?.pending || reconnect.settling || this._screenUnavailable() || this._quiet?.active)
+        if (!reconnect?.pending || reconnect.settling || this._screenUnavailable() || this._quiet?.active ||
+            !this._useIdentities())
             return;
         reconnect.pending = false;
         const monitors = this._monitors();
         for (const [window, record] of this._records) {
-            if (!record.ready || record.dragging || record.target?.waiting)
+            // A pending commit is your move.
+            if (!record.ready || record.dragging || record.commit || record.target?.waiting)
                 continue;
-            if (record.target?.displaced) {
-                if (monitorForAnchor(captureMonitorIntent(record.target.monitor), monitors))
+            const target = record.target;
+            if (target?.displaced) {
+                const own = monitorForAnchor(captureMonitorIntent(target.monitor), monitors);
+                if (!own)
+                    continue;
+                if (this._asGiven(window, target.given)) {
                     this._issueSafely(window, record);
-                continue;
+                    continue;
+                }
+                // You changed its size or state: it only returns to its monitor.
+                this._dropTarget(record);
+                record.anchor = captureMonitorAnchor(own);
             }
             const anchored = monitorForAnchor(record.anchor, monitors);
-            record.displaced = !anchored;
             if (!anchored || anchored.index === window.get_monitor())
                 continue;
             if (record.target)
@@ -764,7 +826,7 @@ export default class GnomeWinCtlExtension extends Extension {
             edid_checksum: '',
             physical_identities: [],
         }));
-        return this._displayConfigCacheValid
+        return this._identitiesKnown()
             ? applyDisplayConfigIdentities(monitors, this._displayConfigMonitors)
             : monitors;
     }
@@ -831,8 +893,11 @@ export default class GnomeWinCtlExtension extends Extension {
         const parents = transientParents(windows);
         return [...listed].map(window => {
             const record = this._records?.get(window);
-            const intent = record?.displaced && this._offAnchor(window, record)
-                ? captureMonitorIntent(record.anchor) : null;
+            // The monitor a save should keep: not connected, or about to get its window back.
+            const anchored = record?.anchor && monitorForAnchor(record.anchor, monitors);
+            const away = record?.anchor && (!anchored ||
+                this._reconnect.pending && anchored.index !== window.get_monitor());
+            const intent = away ? captureMonitorIntent(record.anchor) : null;
             const {workspace, monitor, geometry, state} = record?.target ?? {};
             return {
                 ...this._windowRecord(window, monitors),
@@ -961,8 +1026,6 @@ export default class GnomeWinCtlExtension extends Extension {
             return closeRefused('workspace_changed');
         if (window.get_pid() !== pid)
             return closeRefused('pid_changed');
-        if (workspaceBlockers(workspace, windows, this._listedWindows(windows)))
-            return closeRefused('workspace_blocked');
         // Mutter may terminate an X11 client that ignores WM_DELETE_WINDOW.
         // Recheck its complete live process inventory in the same callback,
         // so a window opened elsewhere after the caller's preflight is safe.
@@ -1115,12 +1178,13 @@ export default class GnomeWinCtlExtension extends Extension {
         const monitor = wanted ? own ?? primary
             : monitors.find(item => item.index === window.get_monitor()) ?? primary;
         Object.assign(target, {waiting: false, displaced: Boolean(wanted && !own), sent: monitor.index});
-        if (wanted) {
+        if (wanted)
             record.anchor = own ? captureMonitorAnchor(own) : wanted;
-            record.displaced = target.displaced;
-        }
+        // Placed without identities: a pass moves it once they are known.
+        if (target.displaced && !this._identitiesKnown())
+            this._reconnect.pending = true;
         this._cancelCommit(record);
-        this._quietly(() => this._quiet.moving(window, target.workspace, target.state === 'minimized'));
+        this._quietly(() => this._quiet.moving(window, target.workspace, target.state === 'minimized', record.shown));
         const {geometry, state} = target;
         record.moving = true;
         try {
@@ -1153,6 +1217,8 @@ export default class GnomeWinCtlExtension extends Extension {
         } finally {
             record.moving = false;
         }
+        if (target.displaced)
+            target.given = {state: stateOf(window), size: null};
         console.log(`gnome-winctl: placed stable=${window.get_stable_sequence()} ` +
             `workspace=${target.workspace} monitor=${monitor.index} state=${state ?? 'kept'}`);
         this._watchTarget(window, record);
@@ -1167,7 +1233,21 @@ export default class GnomeWinCtlExtension extends Extension {
     }
 
     _canIssue(record) {
-        return record.ready && !this._screenUnavailable() && !this._reconnect.settling;
+        return record.ready && !this._screenUnavailable() && !this._reconnect.settling &&
+            (!record.target?.monitor || record.target.anyway || this._useIdentities());
+    }
+
+    // A window that GNOME has not shown yet must not appear anywhere else first:
+    // it gets its workspace now, the rest when it can take it.
+    _assignEarly(window, record) {
+        const {workspace} = record.target;
+        this._quietly(() => this._quiet.moving(window, workspace, false, record.shown));
+        record.moving = true;
+        try {
+            window.change_workspace(global.workspace_manager.get_workspace_by_index(this._workspaceIndex(workspace)));
+        } finally {
+            record.moving = false;
+        }
     }
 
     _issueWaiting(window, record) {
@@ -1191,10 +1271,12 @@ export default class GnomeWinCtlExtension extends Extension {
             this._dropTarget(record);
             record.target = request;
             const wanted = captureMonitorIntent(request.monitor);
-            const displaced = Boolean(wanted && !monitorForAnchor(wanted, this._monitors()));
+            const displaced = Boolean(wanted && this._useIdentities() && !monitorForAnchor(wanted, this._monitors()));
             const waiting = !this._canIssue(record);
             if (waiting) {
                 Object.assign(request, {waiting, displaced});
+                if (!record.ready)
+                    this._assignEarly(window, record);
                 this._checkReady(window, record);
                 this._watchTarget(window, record);
             } else {

@@ -6,6 +6,8 @@
 // strict. Every compositor dependency is injected so this runs without GNOME Shell.
 
 export const MAX_LEASE_MS = 600 * 1000;
+// A wait that no lease bounds, after a move that had to follow the lease.
+export const LOOSE_WAIT_MS = 5000;
 
 function normalizeAppId(value) {
     const normalized = String(value ?? '').trim().toLowerCase();
@@ -42,7 +44,7 @@ export class QuietRestore {
         // Windows created during a lease: their handlers and where they are held.
         this._born = new Map();
         // Windows that wait for their first show on the active workspace.
-        this._waiting = new Set();
+        this._waiting = new Map();
         this._signals = [];
         this._expiry = 0;
     }
@@ -78,6 +80,7 @@ export class QuietRestore {
         this._leases.clear();
         if (this._signals.length)
             this._finish('disabled');
+        this._endWaits();
         this._scheduleExpiry();
     }
 
@@ -97,14 +100,7 @@ export class QuietRestore {
         this._born.set(window, entry);
         const on = (signal, callback) => entry.signals.push(window.connect(signal, callback));
         on('unmanaged', () => this._forget(window));
-        on('shown', () => {
-            entry.shown = true;
-            this._stopWaiting(window);
-        });
-        on('notify::minimized', () => {
-            if (window.minimized)
-                this._stopWaiting(window);
-        });
+        on('shown', () => { entry.shown = true; });
         // An X11 window has its user time already, so it counts as a restored one.
         if (this._host.isX11(window)) {
             this._decide(window, entry);
@@ -129,10 +125,10 @@ export class QuietRestore {
             this._sendHome();
     }
 
-    // A move is about to take a window to the named workspace.
-    moving(window, workspace, minimized) {
-        const entry = this._born.get(window);
-        if (!entry || entry.shown)
+    // A move is about to take a window to the named workspace. This holds without
+    // a lease too: a deferred move may follow it.
+    moving(window, workspace, minimized, shown) {
+        if (shown)
             return;
         if (!minimized && workspace === this._host.activeWorkspace())
             this._wait(window);
@@ -176,12 +172,14 @@ export class QuietRestore {
                 continue;
             const {home} = entry.held;
             entry.held = null;
-            this.moving(window, home, window.minimized);
+            this.moving(window, home, window.minimized, entry.shown);
             this._host.assign(window, home);
         }
     }
 
     _wait(window) {
+        if (this._waiting.has(window))
+            return;
         if (!this._waiting.size) {
             const mode = this._host.focus.get();
             if (mode !== 'strict') {
@@ -189,12 +187,41 @@ export class QuietRestore {
                 this._host.focus.set('strict');
             }
         }
-        this._waiting.add(window);
+        const stop = () => this._stopWaiting(window);
+        const wait = {timer: 0, signals: [
+            window.connect('shown', stop),
+            window.connect('unmanaged', stop),
+            window.connect('notify::minimized', () => {
+                if (window.minimized)
+                    stop();
+            }),
+        ]};
+        if (!this.active) {
+            wait.timer = this._host.timeout(LOOSE_WAIT_MS, () => {
+                wait.timer = 0;
+                stop();
+                return false;
+            });
+        }
+        this._waiting.set(window, wait);
     }
 
     _stopWaiting(window) {
-        if (this._waiting.delete(window) && !this._waiting.size)
+        const wait = this._waiting.get(window);
+        if (!wait)
+            return;
+        this._waiting.delete(window);
+        if (wait.timer)
+            this._host.removeSource(wait.timer);
+        for (const id of wait.signals)
+            window.disconnect(id);
+        if (!this._waiting.size)
             this.repay();
+    }
+
+    _endWaits() {
+        for (const window of [...this._waiting.keys()])
+            this._stopWaiting(window);
     }
 
     _drop(token) {
@@ -219,8 +246,7 @@ export class QuietRestore {
         this._signals = [];
         for (const window of [...this._born.keys()])
             this._forget(window);
-        this._waiting.clear();
-        this.repay();
+        this._endWaits();
         this._host.log(`quiet restore ended reason=${reason}`);
         this._host.ended();
     }
@@ -237,7 +263,6 @@ export class QuietRestore {
                 // An unmanaged window may already have dropped its handlers.
             }
         }
-        this._stopWaiting(window);
     }
 
     _appIds() {
