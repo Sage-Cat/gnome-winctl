@@ -52,6 +52,10 @@ session: never use yesterday's ID to identify today's window.
 The move is issued once and the answer comes at once. Nothing checks where the
 window ended up.
 
+Turn on **Workspaces on all displays** in GNOME Settings, Multitasking. Otherwise
+GNOME shows the windows of the other monitors on every workspace: they cannot
+have a workspace of their own, and `close` refuses them as `sticky`.
+
 | Status | Meaning |
 |---|---|
 | `applied` | the calls were issued |

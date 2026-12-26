@@ -356,6 +356,10 @@ export default class GnomeWinCtlExtension extends Extension {
             isX11: window => window.get_client_type() !== Meta.WindowClientType.WAYLAND,
             activeWorkspace: () => this._workspaceName(global.workspace_manager.get_active_workspace_index()),
             hasWorkspace: name => this._workspaceIndex(name) !== null,
+            shows: (window, name, monitor = window.get_monitor()) =>
+                name === this._workspaceName(global.workspace_manager.get_active_workspace_index()) ||
+                this._mutterSettings.get_boolean('workspaces-only-on-primary') &&
+                monitor !== Main.layoutManager.primaryIndex,
             assign: (window, name) => {
                 const index = this._workspaceIndex(name);
                 if (index !== null)
@@ -1184,7 +1188,8 @@ export default class GnomeWinCtlExtension extends Extension {
         if (target.displaced && !this._identitiesKnown())
             this._reconnect.pending = true;
         this._cancelCommit(record);
-        this._quietly(() => this._quiet.moving(window, target.workspace, target.state === 'minimized', record.shown));
+        this._quietly(() => this._quiet.moving(
+            window, target.workspace, target.state === 'minimized', record.shown, monitor.index));
         const {geometry, state} = target;
         record.moving = true;
         try {
@@ -1196,9 +1201,11 @@ export default class GnomeWinCtlExtension extends Extension {
                 if (window.get_maximized())
                     window.unmaximize(Meta.MaximizeFlags.BOTH);
             }
-            window.change_workspace(workspace);
+            // First the monitor: if only the primary one has workspaces, a window
+            // of another monitor cannot get one.
             if (wanted)
                 window.move_to_monitor(monitor.index);
+            window.change_workspace(workspace);
             if (geometry) {
                 const area = workspace.get_work_area_for_monitor(monitor.index);
                 const width = Math.min(geometry.width, area.width);

@@ -30,7 +30,7 @@ test('each saved state is one call sequence and nothing follows it', () => {
         assert.deepEqual(d.place(window, target({state})).status, 'applied');
         d.advance(60000);
         assert.deepEqual(sequence(window),
-            ['unmaximize', 'change_workspace', 'move_to_monitor', 'move_resize_frame', ...extra], state);
+            ['unmaximize', 'move_to_monitor', 'change_workspace', 'move_resize_frame', ...extra], state);
         assert.deepEqual(window.calls[3], ['move_resize_frame', 100, 120, 800, 640]);
         assert.equal(d.workspaceOf(window), 'Study');
     }
@@ -143,7 +143,7 @@ test('the reconnect pass applies the target of a displaced window once', () => {
     d.displays(DISPLAYS);
     d.advance(60000);
     assert.deepEqual(sequence(window),
-        ['unmaximize', 'change_workspace', 'move_to_monitor', 'move_resize_frame', 'maximize']);
+        ['unmaximize', 'move_to_monitor', 'change_workspace', 'move_resize_frame', 'maximize']);
     assert.equal(window.monitor, 2);
     d.displays(DISPLAYS);
     d.advance(60000);
@@ -377,6 +377,25 @@ test('a held window moved to the active workspace borrows the setting, a minimiz
         d.place(window, target({workspace: 'Main', key: 'main/1', state}));
         assert.equal(d.settings.get('focus-new-windows'), lent, state);
     }
+});
+
+test('if only the primary monitor has workspaces, a window of another monitor borrows the setting', () => {
+    const modes = (only, from, to) => {
+        const d = setup();
+        d.settings.set('workspaces-only-on-primary', only);
+        d.lease([['study/1', 'editor', 'Study']]);
+        const window = d.create({monitor: from});
+        const values = [];
+        for (const step of [() => window.draw(), () => d.place(window, target({key: 'study/1', monitor: to}))]) {
+            step();
+            d.advance();
+            values.push(d.settings.get('focus-new-windows'));
+        }
+        return values;
+    };
+    assert.deepEqual(modes(true, 0, MID), ['strict', 'smart']);
+    assert.deepEqual(modes(true, 1, LEFT), ['smart', 'strict']);
+    assert.deepEqual(modes(false, 0, LEFT), ['smart', 'smart']);
 });
 
 test('a value left behind by a crash is put back at enable', () => {

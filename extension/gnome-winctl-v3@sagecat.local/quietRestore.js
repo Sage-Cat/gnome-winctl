@@ -35,7 +35,8 @@ export function parseLease(seconds, options) {
 
 export class QuietRestore {
     // host: {display, appIds(window), isX11(window), activeWorkspace() -> name,
-    //   hasWorkspace(name), assign(window, name), focus: {get(), set(mode)},
+    //   hasWorkspace(name), shows(window, name, monitor): whether you would see it,
+    //   assign(window, name), focus: {get(), set(mode)},
     //   saved: {read() -> mode or null, write(mode), remove()}, now() (ms),
     //   timeout(ms, fn), removeSource(id), log(message), ended()}
     constructor(host) {
@@ -125,12 +126,12 @@ export class QuietRestore {
             this._sendHome();
     }
 
-    // A move is about to take a window to the named workspace. This holds without
-    // a lease too: a deferred move may follow it.
-    moving(window, workspace, minimized, shown) {
+    // A move is about to take a window to the named workspace, and to a monitor if
+    // it is given. This holds without a lease too: a deferred move may follow it.
+    moving(window, workspace, minimized, shown, monitor) {
         if (shown)
             return;
-        if (!minimized && workspace === this._host.activeWorkspace())
+        if (!minimized && this._host.shows(window, workspace, monitor))
             this._wait(window);
         else
             this._stopWaiting(window);
@@ -159,7 +160,7 @@ export class QuietRestore {
         const active = this._host.activeWorkspace();
         const workspace = (expected.find(item => item.workspace !== active) ?? expected[0]).workspace;
         entry.held = {home: active, tokens: new Set(expected.map(item => item.token))};
-        if (workspace === active)
+        if (this._host.shows(window, workspace))
             this._wait(window);
         this._host.assign(window, workspace);
     }
