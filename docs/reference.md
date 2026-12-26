@@ -1,63 +1,32 @@
-# Placement and recovery reference
+# Placement and reconnect reference
 
 [Overview](../README.md) · [Usage](usage.md) · [Architecture](architecture.md)
 
-## Monitor intent and recovery
+## One move per request
 
-The Shell extension is the single owner of both explicit placement and display
-recovery. It obtains connector, model, and serial sets asynchronously from
-Mutter DisplayConfig and uses logical geometry only when Mutter exposes no
-physical identity. The CLI can additionally use the kernel EDID hash while
-resolving a requested display.
+`PlaceWindow` issues one call sequence in one turn: leave minimized, fullscreen
+or maximized if a state is requested, `change_workspace`, `move_to_monitor`,
+`move_resize_frame` with the work-area-clamped rectangle, then `maximize`,
+`make_fullscreen` or `minimize`. A field that the target lacks leaves that part
+alone. A new window takes the sequence once it has content and GNOME has given it
+its first place, two `CALC_SHOWING` steps after a size or position change. No call
+activates, raises or focuses a window, and nothing reads the result back.
 
-GNOME's native `move-to-monitor-*` shortcuts remain available. Enhanced
-interception is installed only when Mutter exposes a supported custom-handler
-ownership getter; the installed GNOME 46 API does not. In that case winctl
-does not replace unknown handlers or reset another extension's handler to null.
-`monitor_policy.keybinding_compatibility` reports this limitation. Pointer and
-keyboard grabs, Overview window drags, and D-Bus placement remain
-authoritative. Outside a lock/topology recovery transaction, an otherwise
-unexplained move becomes the new intent after a short topology-event grace;
-Mutter does not expose enough provenance to distinguish it safely from a move
-made by a tiling extension.
+## Monitor identity and reconnect
 
-Locking freezes anchors. Just before the screen blanks or locks, while every
-monitor still shows the user's arrangement, an anchor that disagrees with its
-window's monitor is replaced by that monitor unless the window was displaced by
-a topology change or behind the shield, or a placement, grab or recovery owns it.
-A verified placement also records the monitor it was verified on. Restore log
-lines name the anchor's connector. Unlock and `monitors-changed` start a debounced,
-retry-bounded recovery transaction. Mutter does not reliably apply monitor
-moves to unmapped windows on inactive workspaces, so those placements remain
-durably pending and their anchors cannot be overwritten by late compositor
-moves. After that workspace becomes active, bounded repeated checks cover the
-entire mapping transition before the pending marker is cleared. This avoids
-false success reports and forced workspace switches. Absent or ambiguous
-displays are left alone until a later topology event makes the identity unique.
-An explicit request for an unavailable or ambiguous physical display fails
-without moving the window to an unrelated fallback. Recovery is move-bounded and retains a per-window
-retry circuit breaker. `gnome-winctl state` reports the policy state under
-`monitor_policy`.
+The extension obtains connector, model and serial sets asynchronously from Mutter
+DisplayConfig and uses logical geometry only when Mutter exposes no physical
+identity. A monitor is matched by serial, else by connector, vendor and product;
+an absent or ambiguous one is never replaced by an unrelated display.
 
-`GetState` and `ListWindows` include a window's physical `monitor_intent` while
-workspace recovery owns its anchor. The window's `monitor`, `monitor_geometry`,
-`geometry`, and `geometry_relative` describe the current compositor observation.
-The CLI enriches that observation as `monitor_identity` and preserves the intent
-for snapshot consumers.
-
-An explicit frame change on the active workspace raises the window so covered
-Wayland clients can finish pending moves and resizes. It does not take keyboard
-focus. Already verified placements preserve stacking order; placement never
-activates another workspace.
-
-Maximizing waits for the normal frame to settle for 400 ms before applying the
-maximized state. Final verification uses the current monitor work area. Each
-verification pass, including the normal-frame settle and maximize, has a
-ten-second limit; a staged handoff verifies its final workspace in a separate
-pass with its own limit. If the window frame, monitor, workspace and state stay
-unchanged for one second while the applied target is still unmet, the pass
-reapplies that target once; the failure record reports `reapplied`. Repeating an identical in-flight
-request reuses its token; a changed target or desktop topology starts a new one.
+Each window has an anchor: the monitor a move asked for, or the one where you or
+an app last left it. A change that coincides with a display change or a locked
+screen does not move the anchor. After `monitors-changed` and an unlock the
+displays settle for 1.5 s; then one pass, after any restore lease and while the
+screen is unlocked, moves each window off its anchor back once. A displaced move
+gets its whole target in that pass. `GetState` and `ListWindows` report a
+displaced window's `monitor_intent`; the CLI also adds the observed
+`monitor_identity`. `monitor_policy.recovery_active` covers only the settle time.
 
 ## D-Bus API
 
@@ -65,28 +34,17 @@ The extension owns `org.sagecat.GnomeWinCtl1` at
 `/org/sagecat/GnomeWinCtl1`. The versioned XML contract is in
 [`dbus/org.sagecat.GnomeWinCtl1.xml`](../dbus/org.sagecat.GnomeWinCtl1.xml).
 
-The `placement_lifecycle_v2` capability distinguishes `accepted`, `deferred`,
-`applied`, `verified`, and `failed` placement outcomes. `placed` is true only
-for `verified`. `PlaceWindow` returns a stable `token`; query it through
-`ExpectationStatus`, or cancel it through `CancelExpectation`. `target` retains
-physical monitor intent and monitor-relative geometry; `resolved_target` records
-the compositor target for the latest application. Deferred replay resolves that
-intent again after monitor hotplug/reordering and reports errors on the same token.
+The `one_way_v1` capability marks this contract. `PlaceWindow(selector, target)`
+takes `id`, `pid`, `title` or `app_id` and `{workspace, monitor, geometry, state,
+key}`, and returns `{status, message}` with `applied`, `deferred`, `displaced` or
+`failed`. Listed windows carry `workspace_name`, and `target` while a move is
+pending; the meaning of both is described in [Usage](usage.md#move-a-window).
 
-`place` exits successfully when a request is accepted, including deferred work;
-this is not proof of final placement. `place --wait` and `expect --wait` require
-verified completion and return nonzero on a wait timeout. Waiting never activates
-another workspace. A matched window deferred on an inactive workspace retains its
-intent until activation, explicit cancellation/supersession, or window destruction.
-The reservation timeout limits waiting for a newly created window; an older
-window's pending callback cannot consume a newer reservation. Verification after
-application is bounded. Active requests are capped at 256; terminal status history
-retains up to 256 entries for five minutes. Expired history returns `unknown`.
-
-The `quiet_restore` capability adds `QuietRestore(token, seconds, options)`, a
-lease described in [Usage](usage.md#restore-without-disturbing-the-user).
-`options` carries `app_ids`; the reply and `GetState`'s `quiet_restore` report
-`active` and `leases`. Disabling the extension ends every lease.
+The `quiet_restore` capability adds `QuietRestore(token, seconds, options)` with
+`app_ids` and `windows`, described in
+[Usage](usage.md#restore-without-disturbing-the-user). The reply and `GetState`'s
+`quiet_restore` report `active` and `leases`. Disabling the extension ends every
+lease and puts your focus setting back.
 
 `GetCapabilities` and `GetState` report `build: {uuid, version, revision}` and a
 unique `enable_epoch`. Release staging stamps `buildInfo.js`; a source checkout
@@ -96,11 +54,10 @@ actually loaded in Shell without triggering a restart.
 ### Exact window close
 
 The `close_window` capability adds `CloseWindow`, which accepts a JSON object
-with integer `id`, `workspace` and `pid` fields and a string `epoch`. The epoch
-must equal `GetState.enable_epoch` from the state that reported the window. Each
-extension enable generates a new epoch, including after a Shell restart. The
-optional `workspace_name` requires a unique configured name at that index in
-static workspace mode.
+with integer `id` and `pid` fields and strings `epoch` and `workspace_name`. The
+epoch must equal `GetState.enable_epoch` from the state that reported the window.
+Each extension enable generates a new epoch, including after a Shell restart. The
+name must be unique, in static workspace mode.
 
 The Shell finds the window by ID in its managed window list and checks the
 epoch, workspace, PID and eligibility in the same callback as the close. The
@@ -123,12 +80,12 @@ windows report `transient_for`, the parent window ID or null.
 The JSON receipt contains `status` with one of `requested`, `absent`, or
 `refused`. Refusals include a `reason` code and `message` for diagnostics.
 `requested` acknowledges the event and callers can poll `GetState` for the
-result. There is no close method on the legacy session bridge.
+result.
 
 For preflight, `GetState` exposes `dynamic_workspaces` and `screen_unavailable`.
 Each workspace reports `named` and `blocking_windows`. The count includes managed
 windows missing from the normal window list, including dialogs, and excludes
-desktop, dock, sticky and override-redirect surfaces. Named close rechecks this
+desktop, dock, sticky and override-redirect surfaces. A close rechecks this
 count before sending the event. Listed windows report `sticky` and `close_blocker`,
 whose value is a refusal code or null when the window itself is eligible.
 
@@ -144,26 +101,16 @@ excluded from `blockers`, `blocking_windows`, named close and removal checks.
 
 ### Workspace editing
 
-The `edit_workspaces` capability adds `RemoveWorkspace` and `InsertWorkspace`.
-Each takes a JSON object with integer `index`, string `epoch` and string
-`workspace_name`, and returns `{status: removed|inserted, workspaces: [{index,
-name}]}` or a `refused` receipt with `reason` and `message`. Both require static
-workspaces and an unlocked screen. Removal needs the name to be unique and at
-`index`, no windows except sticky, override-redirect, desktop and dock ones
-(listed windows count), and at least two workspaces. Insertion needs a name that differs from every
-existing one ignoring case, and `index` in `[0, n]`. Both are refused with
-`placements_pending` while any active placement request or window reservation
-exists, because those hold numeric workspace indices for a bounded time. A
-deferred placement has no deadline, so an edit shifts its stored workspace
-indices instead (removal lowers indices above the removed one, insertion raises
-indices at or above the new one); removal is refused with `placements_pending`
-only when a deferred placement targets the removed workspace itself.
+The `edit_workspaces` capability adds `EditWorkspaces`, which takes `{insert,
+remove, order, epoch}` and returns `{workspaces: [{index, name}], refused:
+[{name, reason}]}`. Names are compared ignoring case. A missing name is inserted
+before the next name of `order` that exists, else at the end; insertions precede
+removals. A removal needs a slot without windows other than sticky,
+override-redirect, desktop and dock ones, and at least two workspaces.
 
-Each call runs in one Shell callback. The workspace manager change is made first
-(`remove_workspace`, or `append_new_workspace` then `reorder_workspace`), then
-`workspace-names` and `num-workspaces` are written to match, so no request can
-observe a state in between. Mutter does not add or remove workspaces itself in
-static mode, and reordering keeps each window on its workspace object.
+The call runs in one Shell callback: the workspace manager changes first, then
+`workspace-names` and `num-workspaces` are written to match. Pending targets and
+waiting moves hold workspace names, so an edit cannot redirect them.
 
 The project was independently implemented against Mutter's window APIs. The
 Window Calls extension was used as a behavioral reference for the established

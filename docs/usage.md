@@ -33,81 +33,87 @@ gnome-winctl workspaces --json
 These results can contain private window titles and monitor identities. Review
 and redact them before publishing an issue or screenshot.
 
-## Place an existing window
+## Move a window
 
 Choose an ID from the current `windows` result. This example uses illustrative
-ID `42`, zero-based workspace `1`, and monitor `0`; substitute current values:
+ID `42`, zero-based workspace `1` and connector `DP-1`; substitute current values:
 
 ```sh
-gnome-winctl place 42 --workspace 1 --monitor 0 \
-  --geometry 30,40,1200,800 --state normal --wait --timeout 20
+gnome-winctl place 42 --workspace 1 --monitor DP-1 \
+  --geometry 30,40,1200,800 --state normal --json
 ```
 
-Geometry is relative to the chosen monitor in logical pixels. Work-area clamping
-is enabled by default. Monitor `0` means index zero, not the primary monitor;
-use `--monitor primary` when that is the intended behavior. Exact window IDs
-expire with the Shell session: never use yesterday's ID to identify today's
-window.
+Only the workspace is required; a missing monitor, geometry or state is left
+alone. Geometry is the normal rectangle relative to the monitor in logical
+pixels and is clamped to the work area. `--target-json` takes the same target
+with a workspace name and a monitor identity. Window IDs expire with the Shell
+session: never use yesterday's ID to identify today's window.
 
-`--wait` requires verified placement. Without it, exit success can mean only that
-the request was accepted. A window on an inactive workspace can remain deferred;
-waiting does not switch workspaces for you. Read the returned token with:
+The move is issued once and the answer comes at once. Nothing checks where the
+window ended up.
 
-```sh
-gnome-winctl expectation TOKEN --json
-```
+| Status | Meaning |
+|---|---|
+| `applied` | the calls were issued |
+| `deferred` | GNOME can take them only later (the window has no content yet, the screen is locked or the displays are settling); they are issued once then |
+| `displaced` | the monitor is not connected; the window goes to the primary one and moves to its own monitor when that connects |
+| `failed` | no window or more than one matches, or the workspace does not exist |
 
-Cancel a pending request with `gnome-winctl cancel TOKEN`. Cancellation does not
-undo a placement already applied.
-
-Restore clients that require an inactive-workspace handoff can submit a JSON
-`--target-json` with `stage_before_handoff: true`. This requires the advertised
-`staged_placement_handoff` capability. GNOME keeps the complete final target and
-returns `handoff_owned: true` with its receipt. Staged handoffs of different
-windows run side by side. Each waits for its window's first nonzero frame, then
-verifies the saved monitor, workspace, geometry and state. For a normal window, it observes the size
-acknowledgement, corrects a late position offset at most once without issuing
-another resize, and requires a stable frame before handoff. A workspace switch
-during staging stages the same final intent again on the newly active workspace;
-GNOME does not activate workspaces. The request stays pending across screen locking
-without moving or exposing the client behind the lock. The same token resumes
-after unlock; caller timeouts do not discard or recreate its final destination.
-Clients should observe that token and cancel it explicitly if no longer wanted.
+A window on a hidden workspace often takes its size only when first shown. Until
+it has been visible for one second (and, if displaced, until its monitor is
+connected), `windows` reports the requested `target` next to the current place.
+A newer request, a move by you and the end of the window drop the target and a
+waiting move.
 
 ## Restore without disturbing the user
 
-A session manager that opens many windows can hold a quiet-restore lease while
-it works. Each concurrent restore uses its own token and renews the lease before
-it lapses (at most 600 seconds); `--seconds 0` ends it:
+A session manager announces the windows it is about to open with one lease of at
+most 600 seconds, and ends it with `--seconds 0`:
 
 ```sh
-gnome-winctl quiet --token login --seconds 60 --app-id kitty --app-id google-chrome
+gnome-winctl quiet --token login --seconds 200 --app-id google-chrome \
+  --windows-json '[{"key": "study/window-1", "app_ids": ["google-chrome"], "workspace": "Study"}]'
 gnome-winctl quiet --token login --seconds 0
 ```
 
-While any lease is current, windows that a listed application opens do not
-announce themselves with "is ready" notifications. Nothing else changes: the
-windows stay visible and clickable, and GNOME keeps deciding keyboard focus and
-the active workspace. Staging happens on the active workspace, because Mutter 46
-applies monitor moves and maximize only to mapped windows, so a restored window
-can appear there briefly before its handoff.
+While a lease is current:
+
+- Windows of a listed application do not announce themselves with "is ready"
+  notifications.
+- A new window of an expected application gets its workspace before GNOME shows
+  it: Wayland windows at their first size, X11 windows at creation. Dialogs,
+  transient windows and windows that you activated (Wayland only) are left alone.
+  Among several workspaces a hidden one is chosen.
+- An expected window ends when `place` names its `key`. When the last one of an
+  application ended that way, its other held windows go to the workspace where
+  they appeared. When the lease ends first, they stay.
+- While a restored window waits for its first show on the active workspace,
+  `focus-new-windows` is `strict`, so it does not take the keyboard focus. Your
+  value is kept in `$XDG_STATE_HOME/gnome-winctl/focus-new-windows` meanwhile.
+
+No window is activated, raised or focused.
+
+## After a display reconnect
+
+When the displays have settled, each window that GNOME moved off its monitor
+moves back once, on every workspace. The pass waits for the end of a lease and
+for an unlocked screen. Windows that GNOME rearranges afterwards stay until you
+move them.
 
 ## Request a close for one window
 
-Read the window's `id`, `workspace`, and `pid` and the top-level `enable_epoch`
+Read the window's `id`, `workspace_name`, and `pid` and the top-level `enable_epoch`
 from one `gnome-winctl state --json` response. Use those values together.
 
 ```sh
-gnome-winctl close 42 --workspace 1 --pid 1234 --epoch ENABLE_EPOCH --json
+gnome-winctl close 42 --pid 1234 --epoch ENABLE_EPOCH --workspace-name=NAME --json
 ```
 
-Pass `--workspace-name NAME` when closing windows for a configured static
-workspace. The service rechecks the name, index and close eligibility with each
+The service rechecks the static workspace and close eligibility with each
 request. `requested` means the compositor sent the close event. Poll the state
 to confirm the window disappeared and let the application handle save prompts.
-`absent` means the ID is already gone in the current epoch. Both exit with code
-0. A refusal returns `reason` and `message` with code 1, while input and service
-errors return code 2.
+`absent` means the ID is already gone in the current epoch. A refusal returns
+`reason` and `message`.
 
 ### Close an X11 window
 
@@ -117,7 +123,7 @@ X11 client that ignores the close request. Add `--allow-x11` to accept that risk
 for one call; this requires the `close_x11_window` capability:
 
 ```sh
-gnome-winctl close 42 --workspace 1 --pid 1234 --epoch ENABLE_EPOCH \
+gnome-winctl close 42 --pid 1234 --epoch ENABLE_EPOCH \
   --workspace-name=NAME --allow-x11 --json
 ```
 
@@ -137,12 +143,11 @@ and `close_blocker`. Each workspace in `workspaces` lists the non-sticky ones as
 (marked `customJS_ding`) stay listed with `desktop_icons: true` but are never
 counted as blockers, because Mutter moves them when a workspace is removed.
 
-### Refusals and exit codes
+### Exit codes
 
-`close`, `workspace-remove` and `workspace-insert` print their receipt as JSON on
-stdout, even when refused, and exit with code 1 for `refused`. Read stdout when
-the exit code is 1; it holds `status`, `reason`, `message` and `ok: false`.
-Usage and service errors exit with code 2.
+Every answer of the mover, also `failed` and `refused`, is JSON on stdout with
+exit code 0. Exit code 2 means that the mover did not answer or that the
+arguments are wrong; with `--json`, stdout then holds `ok: false` and `error`.
 
 ### Close a window with transient children
 
@@ -153,7 +158,7 @@ with transient children, or a transient window itself, is refused with
 closing the family:
 
 ```sh
-gnome-winctl close 42 --workspace 1 --pid 1234 --epoch ENABLE_EPOCH \
+gnome-winctl close 42 --pid 1234 --epoch ENABLE_EPOCH \
   --workspace-name=NAME --allow-transient --json
 ```
 
@@ -164,58 +169,29 @@ Sticky, override-redirect, non-closable and PID checks still apply to each
 member, and an X11 member also needs `--allow-x11`. One refused member refuses
 the whole call before any delete. Dialog-type windows remain unsupported.
 
-## Add or remove a named workspace
+## Add and remove named workspaces
 
-With the `edit_workspaces` capability, a static workspace can be inserted or
-removed together with its name in `workspace-names`. Use the `enable_epoch` from
-a current `state --json` response:
-
-```sh
-gnome-winctl workspace-remove --index 1 --epoch ENABLE_EPOCH --workspace-name=NAME
-gnome-winctl workspace-insert --index 1 --epoch ENABLE_EPOCH --workspace-name=NAME
-```
-
-Both return `removed` or `inserted` with the resulting `workspaces` (`index` and
-`name`), or `refused` with a `reason` and exit code 1. Removal is refused for
-dynamic workspaces, a locked screen, a stale epoch, a name that is not unique at
-that index, the last workspace, and a workspace holding any window other than
-sticky, override-redirect, desktop or dock surfaces. Insertion is refused for a
-name that already exists (compared ignoring case) or an index outside `0..N`
-(`N` is the current count). Both are refused with `placements_pending` while a
-placement request or window reservation is still active; wait for it or cancel
-it, then retry. Deferred placements (for example a window waiting for a missing
-monitor) are kept and follow their named workspace; only removing the workspace
-they target is refused.
-Windows on other workspaces stay on their own workspaces, so later indices
-shift. `num-workspaces` always matches the new count.
-
-## Reserve placement for a new window
-
-Before launching an application, register a reservation with `expect`. Use an
-application identifier appropriate for the window you will launch:
+With the `edit_workspaces` capability, one call edits static workspaces together
+with their names in `workspace-names`:
 
 ```sh
-gnome-winctl expect --app-id org.gnome.TextEditor \
-  --workspace 1 --monitor primary --geometry 30,40,1200,800 \
-  --state maximized --timeout 30
+gnome-winctl workspaces-edit --epoch ENABLE_EPOCH --json --request-json \
+  '{"insert": ["Study"], "remove": ["Work"], "order": ["Main", "Work", "Study"]}'
 ```
 
-Launch the application separately and poll the returned token. Reservations match
-new windows; they do not restore application content. Add `--wait` only when
-another process will create the matching window while the command waits.
-Selectors must identify one window; ambiguous titles or application matches are
-rejected rather than choosing an arbitrary window.
+Missing names are added where `order` puts them, then the named empty slots are
+removed. The answer holds the resulting `workspaces` and `refused` entries with
+`name` and `reason`: `workspace_blocked` (it holds a window), `last_workspace`,
+`dynamic_workspaces` or `stale_epoch`.
 
 ## Troubleshooting
 
 | Symptom | Check and action |
 |---|---|
 | Service unavailable | Confirm a Wayland GNOME session, extension enabled, and `gdbus` installed. After an extension update, use the next normal login. |
-| `legacy-session-bridge` backend | A migration bridge is loaded. Its reduced capabilities are reported by `status`; the standalone extension loads at the next normal login. |
-| Accepted or deferred, but no visible move | Query the token. An inactive workspace can delay application; activate it normally and check again. |
+| Deferred, but no visible move | A locked screen or a window without content delays the calls. A hidden workspace shows the size when first activated. |
 | Selector rejected | Refresh `windows`; use an exact current ID or a unique selector. |
-| Display unavailable or ambiguous | Refresh `monitors` and check physical connections. The service refuses to substitute an unrelated display. |
-| Wait timed out | Inspect the token's current state; the wait deadline does not prove that a deferred placement was cancelled. Cancel explicitly if no longer wanted. |
+| Displaced | Refresh `monitors` and check physical connections. |
 | Installed files differ from loaded behavior | Compare `status --json` build revision and enable epoch when the backend advertises `runtime_build`. Older backends may omit these fields; copying files does not reload the running Shell module. |
 
 ## Update documentation
@@ -226,38 +202,7 @@ rejected rather than choosing an arbitrary window.
 plantuml -tsvg docs/architecture.puml
 ```
 
-The screenshot in the README is a current service-diagnostics capture. Refresh it
-when the diagnostic contract changes; omit window inventories and private display
-identities from public captures.
-
 Reproduce the CLI screenshot with `python3 docs/capture-cli.py` from the repository
 root. This requires Chrome or Chromium for an isolated headless render, plus a
 running GNOME service. The capture allowlists capability fields; it is not an
 unfiltered dump of the complete status response.
-
-
-## Placement capture
-
-The placement screenshot runs the actual extension and client against a disposable
-headless GNOME Shell, three virtual monitors, and one synthetic GTK window. It
-uses a private session bus without service activation, temporary XDG directories,
-and software rendering. It does not change the running desktop or override HOME.
-The capture injects a control method into only the temporary extension copy to
-activate the disposable workspace; production extension files are unchanged.
-
-Requirements: GNOME Shell 46 with headless support, `dbus-run-session`, `gdbus`,
-`glib-compile-schemas`, Python with PyGObject/GTK 3, and Chrome or Chromium for the
-final output rendering. From the repository root:
-
-```sh
-capture_dir=$(mktemp -d)
-python3 docs/capture-placement.py --run --output "$capture_dir"
-```
-
-This updates `docs/screenshots/placement.png` only after real verified placement.
-Private diagnostic logs and temporary results remain in `capture_dir`; remove
-that directory after inspection. The published screenshot includes only selected
-fields from synthetic data. Before activation, `placed` is false and status is
-`deferred`; afterwards the same token reports `verified` and `placed` true.
-The request geometry uses monitor-relative coordinates; the observed window
-geometry uses global desktop coordinates.
