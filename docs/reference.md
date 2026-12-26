@@ -17,15 +17,19 @@ activates, raises or focuses a window, and nothing reads the result back.
 The extension obtains connector, model and serial sets asynchronously from Mutter
 DisplayConfig and uses logical geometry only when Mutter exposes no physical
 identity. A monitor is matched by serial, else by connector, vendor and product;
-an absent or ambiguous one is never replaced by an unrelated display.
+an absent or ambiguous one is never replaced by an unrelated display. Identities
+are unknown while a read is running or after it failed; needing them starts one
+new read.
 
 Each window has an anchor: the monitor a move asked for, or the one where you or
-an app last left it. A change that coincides with a display change or a locked
-screen does not move the anchor. After `monitors-changed` and an unlock the
-displays settle for 1.5 s; then one pass, after any restore lease and while the
-screen is unlocked, moves each window off its anchor back once. A displaced move
-gets its whole target in that pass. `GetState` and `ListWindows` report a
-displaced window's `monitor_intent`; the CLI also adds the observed
+an app last left it. A change made by a display change or behind a locked screen
+does not move the anchor; during a settle only your drags and changes of the
+focused window do. After `monitors-changed` the displays settle for 1.5 s; then
+one pass, after any restore lease and while the screen is unlocked, moves each
+window off its anchor back once. A displaced move gets its whole target in that
+pass if the window still has the state and size the mover gave it. `GetState`
+and `ListWindows` report `monitor_intent` while the anchor's monitor is not
+connected or a pass will move the window back; the CLI also adds the observed
 `monitor_identity`. `monitor_policy.recovery_active` covers only the settle time.
 
 ## D-Bus API
@@ -85,8 +89,8 @@ result.
 For preflight, `GetState` exposes `dynamic_workspaces` and `screen_unavailable`.
 Each workspace reports `named` and `blocking_windows`. The count includes managed
 windows missing from the normal window list, including dialogs, and excludes
-desktop, dock, sticky and override-redirect surfaces. A close rechecks this
-count before sending the event. Listed windows report `sticky` and `close_blocker`,
+desktop, dock, sticky and override-redirect surfaces. It matters only for
+removing a workspace: a window closes independently of the others. Listed windows report `sticky` and `close_blocker`,
 whose value is a refusal code or null when the window itself is eligible.
 
 ### Windows outside the main list
@@ -97,7 +101,7 @@ excluding override-redirect, desktop and dock surfaces, with `id`, `pid`, `type`
 `transient_for`, `title`, `wm_class`, `client_type` and `close_blocker`. Each
 workspace gains `blockers`, the IDs of its non-sticky entries, matching
 `blocking_windows`. Desktop Icons NG windows carry `desktop_icons: true` and are
-excluded from `blockers`, `blocking_windows`, named close and removal checks.
+excluded from `blockers`, `blocking_windows` and removal checks.
 
 ### Workspace editing
 

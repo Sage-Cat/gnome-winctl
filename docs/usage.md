@@ -55,7 +55,7 @@ window ended up.
 | Status | Meaning |
 |---|---|
 | `applied` | the calls were issued |
-| `deferred` | GNOME can take them only later (the window has no content yet, the screen is locked or the displays are settling); they are issued once then |
+| `deferred` | GNOME can take them only later (the window has no content yet, the screen is locked, the displays are settling or a named monitor's identities are still unknown); they are issued once then |
 | `displaced` | the monitor is not connected; the window goes to the primary one and moves to its own monitor when that connects |
 | `failed` | no window or more than one matches, or the workspace does not exist |
 
@@ -63,7 +63,9 @@ A window on a hidden workspace often takes its size only when first shown. Until
 it has been visible for one second (and, if displaced, until its monitor is
 connected), `windows` reports the requested `target` next to the current place.
 A newer request, a move by you and the end of the window drop the target and a
-waiting move.
+waiting move. A new window gets the workspace at once, before GNOME shows it.
+Monitor identities that are still unknown when a lease ends count as a missing
+monitor.
 
 ## Restore without disturbing the user
 
@@ -96,9 +98,11 @@ No window is activated, raised or focused.
 ## After a display reconnect
 
 When the displays have settled, each window that GNOME moved off its monitor
-moves back once, on every workspace. The pass waits for the end of a lease and
-for an unlocked screen. Windows that GNOME rearranges afterwards stay until you
-move them.
+moves back once, on every workspace. The pass waits for the end of a lease, for
+an unlocked screen and for known monitor identities. A drag or a monitor
+shortcut of yours wins, also while the displays settle. A displaced window also
+gets the requested size and state, unless you changed them meanwhile. Windows
+that GNOME rearranges afterwards stay until you move them.
 
 ## Request a close for one window
 

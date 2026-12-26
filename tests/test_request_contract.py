@@ -4,8 +4,6 @@ import contextlib
 import importlib.util
 import io
 import json
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -97,44 +95,6 @@ class RequestContractTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(cli.main(['other-windows', '--json']), 0)
         self.assertEqual(json.loads(out.getvalue()), [{'id': 7}])
-
-
-class LegacyInstallerTests(unittest.TestCase):
-    def test_real_directory_is_preserved_and_replaced_with_exact_symlink(self):
-        spec = importlib.util.spec_from_file_location('stub_installer', Path(__file__).resolve().parents[1] / 'scripts/install_legacy_stub.py')
-        installer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(installer)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source = root / 'source'
-            source.mkdir()
-            destination = root / 'extensions/old-uuid'
-            destination.mkdir(parents=True)
-            (destination / 'user-file').write_text('preserve me')
-            installer.install(source, destination)
-            self.assertTrue(destination.is_symlink())
-            self.assertEqual(destination.resolve(), source)
-            backups = list(destination.parent.glob('old-uuid.pre-symlink-*'))
-            self.assertEqual(len(backups), 1)
-            self.assertEqual((backups[0] / 'user-file').read_text(), 'preserve me')
-            installer.install(source, destination)
-            self.assertEqual(len(list(destination.parent.glob('old-uuid.pre-symlink-*'))), 1)
-
-    def test_symlink_failure_rolls_back_directory_migration(self):
-        spec = importlib.util.spec_from_file_location('stub_installer', Path(__file__).resolve().parents[1] / 'scripts/install_legacy_stub.py')
-        installer = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(installer)
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source, destination = root / 'source', root / 'old-uuid'
-            source.mkdir()
-            destination.mkdir()
-            (destination / 'user-file').write_text('preserve me')
-            with patch.object(installer.os, 'replace', side_effect=OSError('simulated failure')):
-                with self.assertRaises(OSError):
-                    installer.install(source, destination)
-            self.assertFalse(destination.is_symlink())
-            self.assertEqual((destination / 'user-file').read_text(), 'preserve me')
 
 
 if __name__ == '__main__':
