@@ -1,10 +1,3 @@
-export const MonitorChangeAction = Object.freeze({
-    COMMIT: 'commit',
-    COMMIT_AFTER_TOPOLOGY: 'commit-after-topology',
-    KEEP: 'keep',
-    DEFER: 'defer',
-});
-
 function string(value) {
     return value === null || value === undefined ? '' : String(value);
 }
@@ -204,64 +197,4 @@ export function applyDisplayConfigIdentities(monitors, logicalMonitors) {
             physical_identities: members,
         };
     });
-}
-
-export function topologyFingerprint(monitors) {
-    const entries = monitors.map(monitor => ({
-        geometry: [
-            Number(monitor.x), Number(monitor.y), Number(monitor.width),
-            Number(monitor.height), Number(monitor.scale ?? 1),
-        ],
-        identities: physicalIdentities(monitor)
-            .map(item => [
-                item.serial, item.edid_checksum, item.edid_hash,
-                item.connector, item.vendor, item.product,
-            ].join('|'))
-            .sort(),
-    }));
-    entries.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
-    return JSON.stringify(entries);
-}
-
-export function decideMonitorChange({
-    screenUnavailable = false,
-    explicit = false,
-    grabActive = false,
-    overview = false,
-    settling = false,
-    restoring = false,
-    recovery = false,
-    anchorAvailable = true,
-    matchesAnchor = false,
-} = {}) {
-    if (screenUnavailable)
-        return MonitorChangeAction.DEFER;
-    if (explicit || grabActive || overview)
-        return MonitorChangeAction.COMMIT;
-    if (recovery || restoring || !anchorAvailable)
-        return MonitorChangeAction.DEFER;
-    if (matchesAnchor)
-        return MonitorChangeAction.KEEP;
-    if (settling)
-        return MonitorChangeAction.COMMIT_AFTER_TOPOLOGY;
-    return MonitorChangeAction.COMMIT_AFTER_TOPOLOGY;
-}
-
-export function retainRecentRestores(restores, now, windowSize) {
-    const cutoff = now - windowSize;
-    return restores.filter(value => value >= cutoff);
-}
-
-export function shouldContinueRecovery(moved, pass, maximumPasses) {
-    return moved > 0 && pass <= maximumPasses;
-}
-
-export function canRecoverBehindShield({
-    wakeRequested,
-    displayConfigValid,
-    anchors,
-    monitors,
-}) {
-    return Boolean(wakeRequested && displayConfigValid &&
-        anchors.every(anchor => monitorForAnchor(anchor, monitors) !== null));
 }
