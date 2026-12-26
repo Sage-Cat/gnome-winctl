@@ -225,9 +225,15 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
         signal_subscribe: (...args) => { displayConfigChanged = args.at(-1); return 1; },
         signal_unsubscribe: () => {},
         call(...args) {
+            const failed = api.failReads;
+            api.reads++;
             const logical = displayList.map(item => [item.x, 0, 1, 0, Boolean(item.primary),
                 [[item.connector, item.vendor, item.product, item.serial]], {}]);
-            replies.push(() => args.at(-1)({call_finish: () => ({deepUnpack: () => [1, [], logical, {}]})}, null));
+            replies.push(() => args.at(-1)({call_finish: () => {
+                if (failed)
+                    throw new Error('no reply');
+                return {deepUnpack: () => [1, [], logical, {}]};
+            }}, null));
         },
     };
     const Gio = {
@@ -306,6 +312,9 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
 
     const api = {
         extension, logs, files, settings, windows, advance,
+        reads: 0,
+        failReads: false,
+        focus(window) { display.focus_window = window; },
         names: () => settings.get('workspace-names'),
         enable() {
             extension.enable();

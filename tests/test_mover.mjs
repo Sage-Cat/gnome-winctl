@@ -78,10 +78,10 @@ test('a new window is moved once, two steps after it has content', () => {
     const d = setup();
     const window = d.create();
     assert.equal(d.place(window, target()).status, 'deferred');
-    assert.deepEqual(window.calls, []);
+    assert.deepEqual(window.calls, [['change_workspace', 'Study']], 'GNOME must not show it elsewhere first');
     assert.equal(d.listed(window).target.workspace, 'Study');
     window.draw();
-    assert.deepEqual(window.calls, [], 'GNOME still has to give the window its first place');
+    assert.equal(window.calls.length, 1, 'GNOME still has to give the window its first place');
     d.advance();
     window.emit('position-changed');
     window.emit('size-changed');
@@ -101,7 +101,7 @@ test('a waiting move is dropped when you move the window or it closes', () => {
         interrupt(d, window);
         window.draw();
         d.advance(5000);
-        assert.deepEqual(window.calls, []);
+        assert.deepEqual(window.calls, [['change_workspace', 'Study']]);
     }
 });
 
@@ -113,7 +113,8 @@ test('while the screen is locked a move waits and is then issued once', () => {
     d.advance(60000);
     assert.deepEqual(window.calls, []);
     d.lock(false);
-    d.advance(1500);
+    assert.equal(window.count('move_resize_frame'), 1, 'an unlock alone needs no settle');
+    assert.equal(d.state().monitor_policy.recovery_active, false);
     d.lock(false);
     d.advance(5000);
     assert.equal(window.count('move_resize_frame'), 1);
@@ -243,10 +244,10 @@ test('the reconnect pass waits for the end of a restore and for an unlocked scre
     assert.equal(d.state().monitor_policy.recovery_active, false, 'the restore may go on');
     d.lock(true);
     d.lease([], {seconds: 0});
+    assert.equal(d.listed(window).monitor_intent.serial, 'R', 'a save still names its monitor');
     d.advance(5000);
     assert.deepEqual(window.calls, []);
     d.lock(false);
-    d.advance(1500);
     assert.deepEqual(window.calls, [['move_to_monitor', 2]]);
 });
 
@@ -442,6 +443,163 @@ test('a close names its workspace and nothing else', () => {
     assert.equal(close(undefined).reason, 'invalid_request');
     assert.equal(close('Nowhere').reason, 'missing_workspace');
     assert.equal(close('Games').reason, 'workspace_changed');
-    assert.equal(close('Study').status, 'requested');
+    d.open({on: 1, type: DIALOG, app: 'other'});
+    assert.equal(close('Study').status, 'requested', 'other windows do not hold this one');
     assert.equal(window.count('delete'), 1);
+});
+
+test('your own move wins while the displays settle', () => {
+    for (const [move, stays] of [
+        [(d, window) => d.drag(window, () => window.relocate(0)), true],
+        [(d, window) => d.overviewDrag(window, () => window.relocate(0)), true],
+        [(d, window) => { d.focus(window); window.relocate(0); }, true],
+        [(_d, window) => window.relocate(0), false],
+    ]) {
+        const d = setup();
+        const window = d.open({monitor: 2});
+        d.displays(DISPLAYS, [[window, 1]]);
+        d.advance(100);
+        move(d, window);
+        d.advance(5000);
+        assert.equal(window.monitor, stays ? 0 : 2);
+        assert.equal(window.count('move_to_monitor'), stays ? 0 : 1);
+    }
+});
+
+test('a move of the focused window late in the settle is not undone', () => {
+    const d = setup();
+    const window = d.open({monitor: 2});
+    d.displays(DISPLAYS, [[window, 1]]);
+    d.advance(1400);
+    d.focus(window);
+    window.relocate(0);
+    d.advance(5000);
+    assert.equal(window.monitor, 0);
+    assert.equal(window.count('move_to_monitor'), 0);
+});
+
+test('an unlock without a display change moves nothing', () => {
+    const d = setup();
+    const window = d.open({monitor: 2});
+    d.lock(true);
+    window.relocate(1);
+    d.lock(false);
+    d.advance(5000);
+    assert.deepEqual(window.calls, []);
+});
+
+test('a window placed before its first size borrows the focus setting at once', () => {
+    const d = setup();
+    d.lease([['main/1', 'editor', 'Main']]);
+    d.activate('Study');
+    const window = d.create({on: 0});
+    d.activate('Main');
+    assert.equal(d.place(window, {workspace: 'Main', key: 'main/1', state: 'minimized'}).status, 'deferred');
+    assert.equal(d.settings.get('focus-new-windows'), 'strict', 'it may be shown before it is minimized');
+    window.draw();
+    d.advance();
+    assert.equal(window.count('minimize'), 1);
+    assert.equal(d.settings.get('focus-new-windows'), 'smart');
+});
+
+test('a move that follows the lease still takes no focus', () => {
+    for (const drawn of [true, false]) {
+        const d = setup();
+        d.lease([['main/1', 'editor', 'Main']]);
+        const window = d.create();
+        d.place(window, target({workspace: 'Main', key: 'main/1'}));
+        d.lease([], {seconds: 0});
+        assert.equal(d.settings.get('focus-new-windows'), 'strict');
+        if (drawn) {
+            window.draw();
+            d.advance();
+            assert.equal(window.count('move_resize_frame'), 1);
+            assert.equal(d.settings.get('focus-new-windows'), 'strict');
+            window.show();
+        } else {
+            d.advance(5000);
+        }
+        assert.equal(d.settings.get('focus-new-windows'), 'smart');
+        assert.equal(d.files.has(STATE_FILE), false);
+    }
+});
+
+test('a save names the missing monitor also while the screen is locked or a lease runs', () => {
+    for (const busy of [d => d.lock(true), d => d.lease([]), () => {}]) {
+        const d = setup();
+        const window = d.open({monitor: 2});
+        busy(d);
+        d.displays([DISPLAYS[0], DISPLAYS[1]], [[window, 1]]);
+        d.advance(5000);
+        assert.equal(d.listed(window).monitor_intent.serial, 'R');
+    }
+});
+
+test('a displaced window you resized or minimized only returns to its monitor', () => {
+    for (const change of [
+        window => { window.frame = {...window.frame, width: 500}; },
+        window => window.minimize(),
+        window => window.maximize(),
+    ]) {
+        const d = setup({displays: [DISPLAYS[0], DISPLAYS[1]]});
+        const window = d.open();
+        d.place(window, target({workspace: 'Main', monitor: RIGHT}));
+        window.visible(true);
+        d.advance(2000);
+        change(window);
+        const state = [window.minimized, window.maximized, window.frame.width];
+        window.calls.length = 0;
+        d.displays(DISPLAYS);
+        d.advance(5000);
+        assert.deepEqual(window.calls, [['move_to_monitor', 2]]);
+        assert.deepEqual([window.minimized, window.maximized, window.frame.width], state);
+        assert.equal(d.listed(window).target, undefined);
+    }
+});
+
+test('a displaced window you moved to another workspace keeps its monitor', () => {
+    const d = setup({displays: [DISPLAYS[0], DISPLAYS[1]]});
+    const window = d.open();
+    d.place(window, target({workspace: 'Main', monitor: RIGHT}));
+    window.change_workspace(d.slot(2));
+    window.calls.length = 0;
+    d.displays(DISPLAYS);
+    d.advance(5000);
+    assert.deepEqual(window.calls, []);
+});
+
+test('unknown identities defer a move; a missing one is never assumed', () => {
+    const d = desktop();
+    d.failReads = true;
+    d.enable();
+    const window = d.open();
+    const reads = d.reads;
+    assert.equal(d.place(window, target()).status, 'deferred');
+    assert.equal(d.reads, reads + 1, 'needing the identities starts a read');
+    d.advance(60000);
+    assert.equal(d.reads, reads + 1, 'and nothing repeats it');
+    assert.deepEqual(window.calls, []);
+    d.failReads = false;
+    d.place(window, target());
+    d.advance();
+    assert.equal(window.monitor, 0);
+    assert.equal(window.count('move_resize_frame'), 1);
+});
+
+test('identities still unknown at the end of the lease count as a missing monitor', () => {
+    const d = setup();
+    d.lease([['study/1', 'editor', 'Study']]);
+    const window = d.open({monitor: 0});
+    d.failReads = true;
+    d.displays(DISPLAYS);
+    d.advance(5000);
+    assert.equal(d.place(window, target({monitor: RIGHT, key: 'study/1'})).status, 'deferred');
+    d.lease([], {seconds: 0});
+    assert.equal(window.monitor, 1, 'on the primary monitor meanwhile');
+    d.advance(5000);
+    assert.equal(window.monitor, 1, 'the pass waits for identities');
+    d.failReads = false;
+    d.displays(DISPLAYS);
+    d.advance(5000);
+    assert.equal(window.monitor, 2);
 });
