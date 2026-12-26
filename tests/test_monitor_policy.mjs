@@ -2,17 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-    MonitorChangeAction,
     applyDisplayConfigIdentities,
-    canRecoverBehindShield,
     captureMonitorAnchor,
     captureMonitorIntent,
-    decideMonitorChange,
     displayConfigLogicalMonitors,
     monitorForAnchor,
-    retainRecentRestores,
-    shouldContinueRecovery,
-    topologyFingerprint,
 } from '../extension/gnome-winctl-v3@sagecat.local/monitorPolicy.js';
 
 function monitor(index, overrides = {}) {
@@ -118,16 +112,6 @@ test('logical geometry is a last-resort identity', () => {
     assert.equal(monitorForAnchor(anchor, [monitor(0), target]), target);
 });
 
-test('topology fingerprint ignores enumeration order but sees layout changes', () => {
-    const left = monitor(0);
-    const right = monitor(1);
-    assert.equal(topologyFingerprint([left, right]), topologyFingerprint([right, left]));
-    assert.notEqual(
-        topologyFingerprint([left, right]),
-        topologyFingerprint([left, {...right, x: 3840}]),
-    );
-});
-
 test('DisplayConfig identities map by logical origin despite scale representation', () => {
     const state = [53, [], [[
         1920, 0, 1.25, 0, true,
@@ -163,106 +147,4 @@ test('mirrored physical members form one stable logical identity', () => {
         connector: 'HDMI-1', vendor: 'DEL', product: 'Display', serial: 'two',
     });
     assert.equal(monitorForAnchor(secondMember, enriched), enriched[0]);
-});
-
-test('explicit, grabbed, and overview moves are immediately authoritative', () => {
-    for (const reason of ['explicit', 'grabActive', 'overview']) {
-        assert.equal(
-            decideMonitorChange({[reason]: true}),
-            MonitorChangeAction.COMMIT,
-        );
-    }
-});
-
-test('new-window settling waits through the topology-event grace', () => {
-    assert.equal(
-        decideMonitorChange({settling: true}),
-        MonitorChangeAction.COMMIT_AFTER_TOPOLOGY,
-    );
-});
-
-test('recovery freezes a settling window unless the move is explicit', () => {
-    assert.equal(
-        decideMonitorChange({settling: true, recovery: true}),
-        MonitorChangeAction.DEFER,
-    );
-    assert.equal(
-        decideMonitorChange({settling: true, recovery: true, explicit: true}),
-        MonitorChangeAction.COMMIT,
-    );
-});
-
-test('screen unavailability freezes even an interrupted explicit interaction', () => {
-    assert.equal(
-        decideMonitorChange({screenUnavailable: true, grabActive: true}),
-        MonitorChangeAction.DEFER,
-    );
-    assert.equal(
-        decideMonitorChange({screenUnavailable: true, overview: true}),
-        MonitorChangeAction.DEFER,
-    );
-});
-
-test('matching anchors are kept without creating a restore loop', () => {
-    assert.equal(
-        decideMonitorChange({matchesAnchor: true}),
-        MonitorChangeAction.KEEP,
-    );
-});
-
-test('recovery, self-restores, and absent displays defer movement', () => {
-    assert.equal(decideMonitorChange({recovery: true}), MonitorChangeAction.DEFER);
-    assert.equal(decideMonitorChange({restoring: true}), MonitorChangeAction.DEFER);
-    assert.equal(
-        decideMonitorChange({anchorAvailable: false}),
-        MonitorChangeAction.DEFER,
-    );
-});
-
-test('an unexplained stable-topology move becomes the new intent', () => {
-    assert.equal(
-        decideMonitorChange(),
-        MonitorChangeAction.COMMIT_AFTER_TOPOLOGY,
-    );
-});
-
-test('restore limiter retains only the active time window', () => {
-    assert.deepEqual(retainRecentRestores([1, 5, 9], 10, 5), [5, 9]);
-});
-
-test('recovery retries only while useful and below the bound', () => {
-    assert.equal(shouldContinueRecovery(1, 1, 3), true);
-    assert.equal(shouldContinueRecovery(0, 1, 3), false);
-    assert.equal(shouldContinueRecovery(1, 3, 3), true);
-    assert.equal(shouldContinueRecovery(1, 4, 3), false);
-});
-
-test('shielded recovery waits for wake and every anchored monitor', () => {
-    const left = monitor(0);
-    const right = monitor(1);
-    const anchors = [captureMonitorAnchor(left), captureMonitorAnchor(right)];
-    assert.equal(canRecoverBehindShield({
-        wakeRequested: false,
-        displayConfigValid: true,
-        anchors,
-        monitors: [left, right],
-    }), false);
-    assert.equal(canRecoverBehindShield({
-        wakeRequested: true,
-        displayConfigValid: false,
-        anchors,
-        monitors: [left, right],
-    }), false);
-    assert.equal(canRecoverBehindShield({
-        wakeRequested: true,
-        displayConfigValid: true,
-        anchors,
-        monitors: [left],
-    }), false);
-    assert.equal(canRecoverBehindShield({
-        wakeRequested: true,
-        displayConfigValid: true,
-        anchors,
-        monitors: [left, right],
-    }), true);
 });

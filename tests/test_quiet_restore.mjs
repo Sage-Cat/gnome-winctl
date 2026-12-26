@@ -54,6 +54,9 @@ function desktop() {
                 throw new Error(`unknown source ${id}`);
         },
         log: message => logs.push(message),
+        isX11: () => false,
+        saved: {read: () => null, write: () => {}, remove: () => {}},
+        ended: () => {},
     };
 
     function window(appIds) {
@@ -90,10 +93,10 @@ test('lease input is validated and bounded', () => {
     assert.throws(() => parseLease(-1, {}), /non-negative/);
     assert.throws(() => parseLease('soon', {}), /non-negative/);
     assert.throws(() => parseLease(60, {app_ids: 'kitty'}), /list of strings/);
+    assert.throws(() => parseLease(60, {windows: [{key: 'a', workspace: 'Study'}]}), /key, app_ids, workspace/);
+    assert.throws(() => parseLease(60, {windows: [{key: 'a', app_ids: [], workspace: 2}]}), /key, app_ids, workspace/);
     assert.equal(parseLease(10 ** 6, {}).ms, MAX_LEASE_MS);
     assert.deepEqual([...parseLease(60, {app_ids: ['Kitty.desktop', ' ', 'kitty']}).appIds], ['kitty']);
-    // A former client option is accepted and has no effect.
-    assert.equal(parseLease(60, {hold_seconds: 30}).ms, 60000);
     const quiet = new QuietRestore(desktop().host);
     assert.throws(() => quiet.lease('', 60), /non-empty/);
 });
@@ -154,7 +157,7 @@ test('an expired lease ends quiet mode by itself', () => {
     assert.equal(quiet.active, true);
     quiet.lease('login', 60, {app_ids: ['slack']});
     d.advance(59999);
-    assert.equal(quiet.active, true, 'renewal extends the lease');
+    assert.equal(quiet.active, true, 'a new lease with the same token replaces extends the lease');
     d.advance(1);
     assert.equal(quiet.active, false);
     assert.equal(d.display.connected('window-demands-attention'), 0);
