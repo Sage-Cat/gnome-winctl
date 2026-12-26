@@ -115,5 +115,12 @@ class CliTests(unittest.TestCase):
         self.assertEqual(command[-3:], ["login", "0", '{"app_ids":[],"windows":[]}'])
 
 
+class ReleaseTests(unittest.TestCase):
+    def test_a_release_has_every_file_of_the_extension(self):
+        root = Path(__file__).resolve().parents[1]
+        [extension] = json.loads((root / ".github/release.json").read_text())["extensions"]
+        self.assertEqual({item.name for item in (root / extension["directory"]).iterdir()}, set(extension["files"]))
+
+
 if __name__ == "__main__":
     unittest.main()
