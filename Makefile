@@ -14,6 +14,7 @@ install:
 	@echo "Installed gnome-winctl. Enable $(EXTENSION_UUID), then log out and back in if GNOME has cached extension metadata."
 
 uninstall:
+	rm -f "$(PREFIX)/bin/gnome-winctl"
 	rm -rf "$(PREFIX)/share/gnome-shell/extensions/$(EXTENSION_UUID)"
 
 test:
