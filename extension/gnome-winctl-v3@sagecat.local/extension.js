@@ -549,7 +549,7 @@ export default class GnomeWinCtlExtension extends Extension {
             return record;
         record = {
             anchor: null, shown, ready: shown, later: 0, commit: 0,
-            target: null, visible: 0, actor: null, actorSignals: [],
+            target: null, asked: null, again: 0, visible: 0, actor: null, actorSignals: [],
             dragging: false, dragCancelled: false, moving: false, signals: [],
         };
         this._records.set(window, record);
@@ -563,7 +563,25 @@ export default class GnomeWinCtlExtension extends Extension {
             record.shown = true;
             this._checkReady(window, record);
         });
-        on('size-changed', () => this._checkReady(window, record));
+        on('size-changed', () => {
+            record.asked = null;
+            this._checkReady(window, record);
+        });
+        // Until the window takes the size it was asked for: GNOME may send the old one
+        // again when the focus or the visibility changes, so the request follows it.
+        // Not at once: GNOME aborts if a window that it is closing gets a size.
+        for (const property of ['appears-focused', 'suspend-state']) {
+            on(`notify::${property}`, () => {
+                if (!record.asked || record.again)
+                    return;
+                record.again = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                    record.again = 0;
+                    if (record.asked)
+                        window.move_resize_frame(true, ...record.asked);
+                    return GLib.SOURCE_REMOVE;
+                });
+            });
+        }
         on('position-changed', () => this._checkReady(window, record));
         return record;
     }
@@ -573,8 +591,8 @@ export default class GnomeWinCtlExtension extends Extension {
         if (!record)
             return;
         this._dropTarget(record);
-        if (record.later)
-            global.compositor.get_laters().remove(record.later);
+        for (const later of [record.later, record.again].filter(Boolean))
+            global.compositor.get_laters().remove(later);
         if (record.commit)
             GLib.source_remove(record.commit);
         for (const id of record.signals)
@@ -628,6 +646,7 @@ export default class GnomeWinCtlExtension extends Extension {
         record.actorSignals = [];
         record.actor = null;
         record.target = null;
+        record.asked = null;
     }
 
     // A window on a hidden workspace often takes its size only when first shown,
@@ -657,6 +676,7 @@ export default class GnomeWinCtlExtension extends Extension {
             record.visible = 0;
             if (this._screenUnavailable())
                 return GLib.SOURCE_REMOVE;
+            record.asked = null;
             if (target.displaced) {
                 // The size the window took on the primary monitor, to tell a later change.
                 const {width, height} = window.get_frame_rect();
@@ -1210,10 +1230,11 @@ export default class GnomeWinCtlExtension extends Extension {
                 const area = workspace.get_work_area_for_monitor(monitor.index);
                 const width = Math.min(geometry.width, area.width);
                 const height = Math.min(geometry.height, area.height);
-                window.move_resize_frame(true,
+                record.asked = [
                     clamp(monitor.x + geometry.x, area.x, area.x + area.width - width),
                     clamp(monitor.y + geometry.y, area.y, area.y + area.height - height),
-                    width, height);
+                    width, height];
+                window.move_resize_frame(true, ...record.asked);
             }
             if (state === 'maximized')
                 window.maximize(Meta.MaximizeFlags.BOTH);
