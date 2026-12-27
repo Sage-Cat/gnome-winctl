@@ -169,6 +169,34 @@ test('a target stays on record until the window has been visible for one second'
     assert.equal(window.count('move_resize_frame'), 1);
 });
 
+test('a size that the window has not taken yet follows a change of its focus or visibility', () => {
+    const change = window => ['appears-focused', 'suspend-state'].forEach(name => window.emit(`notify::${name}`));
+    for (const [end, settle] of Object.entries({
+        'the window took a size': (_d, window) => window.emit('size-changed'),
+        'it was visible for one second': d => d.advance(1000),
+        'you dragged it': (d, window) => d.drag(window, () => {}),
+        // A window that closes loses the focus first; GNOME aborts if it gets a size then.
+        'it closed': (_d, window) => {
+            change(window);
+            window.close();
+        },
+    })) {
+        const d = setup();
+        const window = d.open();
+        change(window);
+        d.place(window, target());
+        change(window);
+        assert.equal(window.count('move_resize_frame'), 1, 'not while GNOME is in the middle of the change');
+        d.advance(1);
+        assert.equal(window.count('move_resize_frame'), 2);
+        assert.deepEqual(window.calls.at(-1), ['move_resize_frame', 100, 120, 800, 640]);
+        settle(d, window);
+        change(window);
+        d.advance(1);
+        assert.equal(window.count('move_resize_frame'), 2, end);
+    }
+});
+
 test('a move by you drops the target; a change by the mover or the monitors does not', () => {
     for (const move of [
         (d, window) => window.change_workspace(d.slot(2)),
@@ -329,7 +357,7 @@ test('when the lease ends first, held windows stay', () => {
     assert.equal(d.state().quiet_restore.active, false);
     assert.equal(d.workspaceOf(window), 'Study');
     assert.equal(window.calls.length, 1);
-    assert.equal(window.handlers.size, 6, 'only the window records listen on');
+    assert.equal(window.handlers.size, 8, 'only the window records listen on');
 });
 
 test('the focus setting is lent while a window waits to be shown and then comes back', () => {

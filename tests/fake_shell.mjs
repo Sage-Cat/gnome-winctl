@@ -264,7 +264,7 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
     const Meta = {
         WindowType: {NORMAL, DESKTOP: 1, DOCK: 2, DIALOG},
         WindowClientType: {WAYLAND, X11},
-        LaterType: {CALC_SHOWING: 1},
+        LaterType: {CALC_SHOWING: 1, BEFORE_REDRAW: 2},
         MaximizeFlags: {BOTH: 3},
         GrabOp: {MOVING: 1, KEYBOARD_MOVING: 2},
     };
