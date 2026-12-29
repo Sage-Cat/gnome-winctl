@@ -1244,9 +1244,14 @@ export default class GnomeWinCtlExtension extends Extension {
             window, target.workspace, target.state === 'minimized', record.shown, monitor.index));
         const {geometry, state} = target;
         const area = workspace.get_work_area_for_monitor(monitor.index);
-        const before = window.get_frame_rect();
-        const grows = window.resizeable && window.get_client_type() === Meta.WindowClientType.WAYLAND &&
-            (before.width < area.width || before.height < area.height);
+        const smaller = (rect, than) => rect.width < than.width || rect.height < than.height;
+        const grows = smaller(window.get_frame_rect(), area);
+        // An app that starts maximized can name that size before it draws it, and
+        // GNOME then keeps a smallest size that can be larger than this monitor.
+        const undrawn = window.get_maximized() &&
+            smaller(window.get_buffer_rect(), workspace.get_work_area_for_monitor(window.get_monitor()));
+        const drawsFirst = (grows || undrawn) && window.resizeable &&
+            window.get_client_type() === Meta.WindowClientType.WAYLAND;
         this._stopGrowing(record);
         record.moving = true;
         try {
@@ -1264,7 +1269,9 @@ export default class GnomeWinCtlExtension extends Extension {
                 window.move_to_monitor(monitor.index);
             window.change_workspace(workspace);
             if (state === 'maximized') {
-                record.asked = [area.x, area.y, area.width, area.height];
+                // One pixel less makes sure that a window that need not grow draws again.
+                const less = drawsFirst && !grows ? 1 : 0;
+                record.asked = [area.x, area.y, area.width - less, area.height - less];
                 window.move_resize_frame(true, ...record.asked);
             } else if (geometry) {
                 const width = Math.min(geometry.width, area.width);
@@ -1275,7 +1282,7 @@ export default class GnomeWinCtlExtension extends Extension {
                     width, height];
                 window.move_resize_frame(true, ...record.asked);
             }
-            if (state === 'maximized' && grows)
+            if (state === 'maximized' && drawsFirst)
                 this._maximizeDrawn(window, record);
             else if (state === 'maximized')
                 window.maximize(Meta.MaximizeFlags.BOTH);
