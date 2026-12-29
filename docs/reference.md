@@ -29,14 +29,16 @@ new read.
 
 Each window has an anchor: the monitor a move asked for, or the one where you or
 an app last left it. A change made by a display change or behind a locked screen
-does not move the anchor; during a settle only your drags and changes of the
-focused window do. After `monitors-changed` the displays settle for 1.5 s; then
-one pass, after any restore lease and while the screen is unlocked, moves each
-window off its anchor back once. A displaced move gets its whole target in that
-pass if the window still has the state and size the mover gave it. `GetState`
-and `ListWindows` report `monitor_intent` while the anchor's monitor is not
-connected or a pass will move the window back; the CLI also adds the observed
-`monitor_identity`. `monitor_policy.recovery_active` covers only the settle time.
+does not move the anchor; during a settle, or while a requested move is not
+finished, only your drags and changes of the focused window do: an app may draw
+an older request late. After `monitors-changed` the displays settle for 1.5 s;
+then one pass, after any restore lease and while the screen is unlocked, moves
+each window off its anchor back once. A displaced move gets its whole target in
+that pass if the window still has the state and size the mover gave it.
+`GetState` and `ListWindows` report `monitor_intent` while the anchor's monitor
+is not connected or a pass will move the window back; the CLI also adds the
+observed `monitor_identity`. `monitor_policy.recovery_active` covers only the
+settle time.
 
 ## D-Bus API
 
