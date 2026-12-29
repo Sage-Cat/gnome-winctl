@@ -549,8 +549,7 @@ export default class GnomeWinCtlExtension extends Extension {
             return record;
         record = {
             anchor: null, shown, ready: shown, later: 0, commit: 0,
-            target: null, asked: null, again: 0, growing: null, visible: 0, actor: null, texture: null,
-            actorSignals: [],
+            target: null, asked: null, again: 0, growing: null, visible: 0, actor: null, actorSignals: [],
             dragging: false, dragCancelled: false, moving: false, signals: [],
         };
         this._records.set(window, record);
@@ -573,7 +572,35 @@ export default class GnomeWinCtlExtension extends Extension {
             this._checkReady(window, record);
         });
         on('position-changed', () => this._checkReady(window, record));
+        this._watchActor(window, record);
         return record;
+    }
+
+    // An X11 window may get the surface it draws on after its size and its place.
+    _watchActor(window, record) {
+        const actor = record.actor = window.get_compositor_private();
+        const on = (object, signal, callback) => record.actorSignals.push([object, object.connect(signal, callback)]);
+        let texture = null;
+        const watchTexture = () => {
+            if (texture === actor.get_texture())
+                return;
+            texture = actor.get_texture();
+            on(texture, 'size-changed', () => {
+                this._checkReady(window, record);
+                this._askAgain(window, record);
+            });
+        };
+        on(actor, 'child-added', () => {
+            watchTexture();
+            this._checkReady(window, record);
+        });
+        on(actor, 'notify::visible', () => this._watchTarget(window, record));
+        // At Shell shutdown the actor goes before the window.
+        on(actor, 'destroy', () => {
+            record.actorSignals = [];
+            record.actor = null;
+        });
+        watchTexture();
     }
 
     _untrackWindow(window) {
@@ -587,6 +614,8 @@ export default class GnomeWinCtlExtension extends Extension {
             GLib.source_remove(record.commit);
         for (const id of record.signals)
             window.disconnect(id);
+        for (const [object, id] of record.actorSignals)
+            object.disconnect(id);
         this._records.delete(window);
     }
 
@@ -606,7 +635,7 @@ export default class GnomeWinCtlExtension extends Extension {
     }
 
     // A new window takes a move once it has content and GNOME has given it its
-    // first place: two CALC_SHOWING steps after it got a size or position.
+    // first place: two CALC_SHOWING steps after it got a size, a place or a drawing.
     _checkReady(window, record) {
         if (record.ready || record.later)
             return;
@@ -646,10 +675,6 @@ export default class GnomeWinCtlExtension extends Extension {
         if (record.visible)
             GLib.source_remove(record.visible);
         record.visible = 0;
-        for (const [object, id] of record.actorSignals)
-            object.disconnect(id);
-        record.actorSignals = [];
-        record.actor = record.texture = null;
         this._stopGrowing(record);
         record.target = null;
         record.asked = null;
@@ -693,27 +718,7 @@ export default class GnomeWinCtlExtension extends Extension {
             GLib.source_remove(record.visible);
         record.visible = 0;
         const target = record.target;
-        if (!target)
-            return;
-        const actor = window.get_compositor_private();
-        if (!record.actor && actor) {
-            record.actor = actor;
-            record.actorSignals = [
-                [actor, actor.connect('notify::visible', () => this._watchTarget(window, record))],
-                // At Shell shutdown the actor goes before the window.
-                [actor, actor.connect('destroy', () => {
-                    record.actorSignals = [];
-                    record.actor = record.texture = null;
-                })],
-            ];
-        }
-        // A new window has none before its first content.
-        const texture = record.actor?.get_texture();
-        if (!record.texture && texture) {
-            record.texture = texture;
-            record.actorSignals.push([texture, texture.connect('size-changed', () => this._askAgain(window, record))]);
-        }
-        if (target.waiting || record.growing || this._screenUnavailable() || !record.actor?.visible)
+        if (!target || target.waiting || record.growing || this._screenUnavailable() || !record.actor?.visible)
             return;
         record.visible = this._timeout(GLib.PRIORITY_DEFAULT, TARGET_VISIBLE_MS, () => {
             record.visible = 0;
