@@ -549,7 +549,7 @@ export default class GnomeWinCtlExtension extends Extension {
             return record;
         record = {
             anchor: null, shown, ready: shown, later: 0, commit: 0,
-            target: null, asked: null, again: 0, visible: 0, actor: null, actorSignals: [],
+            target: null, asked: null, again: 0, growing: null, visible: 0, actor: null, actorSignals: [],
             dragging: false, dragCancelled: false, moving: false, signals: [],
         };
         this._records.set(window, record);
@@ -645,8 +645,40 @@ export default class GnomeWinCtlExtension extends Extension {
             record.actor.disconnect(id);
         record.actorSignals = [];
         record.actor = null;
+        this._stopGrowing(record);
         record.target = null;
         record.asked = null;
+    }
+
+    _stopGrowing(record) {
+        const {texture, signal, later} = record.growing ?? {};
+        record.growing = null;
+        if (signal)
+            texture.disconnect(signal);
+        if (later)
+            global.compositor.get_laters().remove(later);
+    }
+
+    // An app that draws without the graphics card names its new size one drawing
+    // too early, and GNOME then keeps the window's area at the old drawing. So a
+    // window that grows is maximized only after it has drawn its full size.
+    _maximizeDrawn(window, record) {
+        const texture = window.get_compositor_private().get_texture();
+        const growing = {texture, later: 0};
+        growing.signal = texture.connect('size-changed', () => {
+            // Not at once: GNOME is still taking the drawing in.
+            growing.later ||= global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+                growing.later = 0;
+                // A drawing of the place it had before: the app has not taken this one yet.
+                if (window.get_monitor() !== record.target.sent)
+                    return GLib.SOURCE_REMOVE;
+                this._stopGrowing(record);
+                window.maximize(Meta.MaximizeFlags.BOTH);
+                this._watchTarget(window, record);
+                return GLib.SOURCE_REMOVE;
+            });
+        });
+        record.growing = growing;
     }
 
     // A window on a hidden workspace often takes its size only when first shown,
@@ -670,7 +702,7 @@ export default class GnomeWinCtlExtension extends Extension {
                 }),
             ];
         }
-        if (target.waiting || this._screenUnavailable() || !record.actor?.visible)
+        if (target.waiting || record.growing || this._screenUnavailable() || !record.actor?.visible)
             return;
         record.visible = this._timeout(GLib.PRIORITY_DEFAULT, TARGET_VISIBLE_MS, () => {
             record.visible = 0;
@@ -801,7 +833,7 @@ export default class GnomeWinCtlExtension extends Extension {
                 const own = monitorForAnchor(captureMonitorIntent(target.monitor), monitors);
                 if (!own)
                     continue;
-                if (this._asGiven(window, target.given)) {
+                if (record.growing || this._asGiven(window, target.given)) {
                     this._issueSafely(window, record);
                     continue;
                 }
@@ -1211,6 +1243,11 @@ export default class GnomeWinCtlExtension extends Extension {
         this._quietly(() => this._quiet.moving(
             window, target.workspace, target.state === 'minimized', record.shown, monitor.index));
         const {geometry, state} = target;
+        const area = workspace.get_work_area_for_monitor(monitor.index);
+        const before = window.get_frame_rect();
+        const grows = window.resizeable && window.get_client_type() === Meta.WindowClientType.WAYLAND &&
+            (before.width < area.width || before.height < area.height);
+        this._stopGrowing(record);
         record.moving = true;
         try {
             if (state) {
@@ -1226,8 +1263,10 @@ export default class GnomeWinCtlExtension extends Extension {
             if (wanted)
                 window.move_to_monitor(monitor.index);
             window.change_workspace(workspace);
-            if (geometry) {
-                const area = workspace.get_work_area_for_monitor(monitor.index);
+            if (state === 'maximized') {
+                record.asked = [area.x, area.y, area.width, area.height];
+                window.move_resize_frame(true, ...record.asked);
+            } else if (geometry) {
                 const width = Math.min(geometry.width, area.width);
                 const height = Math.min(geometry.height, area.height);
                 record.asked = [
@@ -1236,7 +1275,9 @@ export default class GnomeWinCtlExtension extends Extension {
                     width, height];
                 window.move_resize_frame(true, ...record.asked);
             }
-            if (state === 'maximized')
+            if (state === 'maximized' && grows)
+                this._maximizeDrawn(window, record);
+            else if (state === 'maximized')
                 window.maximize(Meta.MaximizeFlags.BOTH);
             else if (state === 'fullscreen')
                 window.make_fullscreen();
@@ -1246,7 +1287,7 @@ export default class GnomeWinCtlExtension extends Extension {
             record.moving = false;
         }
         if (target.displaced)
-            target.given = {state: stateOf(window), size: null};
+            target.given = {state: state ?? stateOf(window), size: null};
         console.log(`gnome-winctl: placed stable=${window.get_stable_sequence()} ` +
             `workspace=${target.workspace} monitor=${monitor.index} state=${state ?? 'kept'}`);
         this._watchTarget(window, record);
