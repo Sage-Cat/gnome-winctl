@@ -31,9 +31,90 @@ test('each saved state is one call sequence and nothing follows it', () => {
         d.advance(60000);
         assert.deepEqual(sequence(window),
             ['unmaximize', 'move_to_monitor', 'change_workspace', 'move_resize_frame', ...extra], state);
-        assert.deepEqual(window.calls[3], ['move_resize_frame', 100, 120, 800, 640]);
+        assert.deepEqual(window.calls[3], ['move_resize_frame',
+            ...(state === 'maximized' ? [0, 30, 1000, 970] : [100, 120, 800, 640])]);
         assert.equal(d.workspaceOf(window), 'Study');
     }
+});
+
+test('a window that grows is maximized only after it has drawn its full size', () => {
+    const d = setup();
+    const window = d.open();
+    window.draws = false;
+    d.place(window, target({state: 'maximized'}));
+    window.visible(true);
+    d.advance(60000);
+    assert.equal(window.count('maximize'), 0);
+    assert.equal(d.listed(window).target.state, 'maximized', 'a save still takes the saved state');
+    window.redraw();
+    assert.equal(window.count('maximize'), 0, 'not while GNOME takes the drawing in');
+    window.redraw();
+    d.advance(60000);
+    window.redraw();
+    d.advance(60000);
+    assert.equal(window.count('maximize'), 1);
+    assert.equal(d.listed(window).target, undefined);
+});
+
+test('a late drawing of the previous monitor does not end the wait', () => {
+    const d = setup();
+    const window = d.open();
+    window.draws = false;
+    d.place(window, target({monitor: RIGHT, state: 'maximized'}));
+    for (const [monitor, maximized] of [[1, 0], [2, 1]]) {
+        window.monitor = monitor;
+        window.redraw();
+        d.advance();
+        assert.equal(window.count('maximize'), maximized);
+    }
+});
+
+test('a window that is large enough, has a fixed size or draws through X11 is maximized at once', () => {
+    for (const [options, change] of [
+        [{}, window => { window.frame = {x: 1000, y: 30, width: 2000, height: 1170}; }],
+        [{}, window => { window.resizeable = false; }],
+        [{client: X11}, () => {}],
+    ]) {
+        const d = setup();
+        const window = d.open(options);
+        change(window);
+        window.draws = false;
+        d.place(window, target({state: 'maximized'}));
+        assert.equal(window.count('maximize'), 1);
+    }
+});
+
+test('a drag, a new move and a closed window end the wait for the drawing', () => {
+    for (const change of [
+        (d, window) => d.drag(window, () => {}),
+        (d, window) => d.place(window, target()),
+        (d, window) => window.close(),
+    ]) {
+        const d = setup();
+        const window = d.open();
+        window.draws = false;
+        d.place(window, target({state: 'maximized'}));
+        window.redraw();
+        change(d, window);
+        window.redraw();
+        d.advance(60000);
+        assert.equal(window.count('maximize'), 0);
+    }
+});
+
+test('a displaced window that waits for its drawing gets its whole target back', () => {
+    const d = setup({displays: [DISPLAYS[0], DISPLAYS[1]]});
+    const window = d.open({on: 2});
+    window.draws = false;
+    d.place(window, target({monitor: RIGHT, state: 'maximized'}));
+    d.advance(2000);
+    window.calls.length = 0;
+    d.displays(DISPLAYS);
+    d.advance(60000);
+    assert.deepEqual(sequence(window), ['move_to_monitor', 'change_workspace', 'move_resize_frame']);
+    window.redraw();
+    d.advance();
+    assert.equal(window.count('maximize'), 1);
 });
 
 test('the normal rectangle is relative to the monitor and clamped to its work area', () => {

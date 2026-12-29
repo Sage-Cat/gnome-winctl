@@ -102,10 +102,13 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.maximized = 0;
             this.fullscreen = false;
             this.calls = [];
+            this.draws = true;
+            this.resizeable = true;
+            this.texture = Object.assign(new Emitter(), {get_texture: () => this.content ? {} : null});
             this.actor = Object.assign(new Emitter(), {
                 meta_window: this,
                 visible: shown,
-                get_texture: () => ({get_texture: () => this.content ? {} : null}),
+                get_texture: () => this.texture,
             });
         }
 
@@ -151,7 +154,10 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
 
         move_resize_frame(_user, x, y, width, height) {
             this.calls.push(['move_resize_frame', x, y, width, height]);
-            this.frame = {x, y, width, height};
+            const resized = width !== this.frame.width || height !== this.frame.height;
+            this.frame = this.draws ? {x, y, width, height} : {...this.frame, x, y};
+            if (resized && this.draws)
+                source(laters, () => this.redraw());
         }
 
         maximize() { this.calls.push(['maximize']); this.maximized = 3; }
@@ -176,6 +182,9 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.content = true;
             this.emit('size-changed');
         }
+
+        // The app has drawn the size it was asked for.
+        redraw() { this.texture.emit('size-changed'); }
 
         show() {
             this.visible(true);
