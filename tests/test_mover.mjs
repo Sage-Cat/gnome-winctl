@@ -84,22 +84,6 @@ test('a window that is large enough, has a fixed size or draws through X11 is ma
     }
 });
 
-test('a window that started maximized and has not drawn that size draws anew before it is maximized', () => {
-    const d = setup();
-    const window = d.open();
-    const area = window.workspace.get_work_area_for_monitor(1);
-    Object.assign(window, {maximized: 3, frame: area, draws: false});
-    window.drawn = {width: area.width / 2, height: area.height / 2};
-    d.place(window, target({monitor: MID, state: 'maximized'}));
-    d.advance(60000);
-    assert.deepEqual(window.calls.find(call => call[0] === 'move_resize_frame').slice(3),
-        [area.width - 1, area.height - 1], 'a size that it does not have yet');
-    assert.equal(window.count('maximize'), 0);
-    window.redraw();
-    d.advance();
-    assert.equal(window.count('maximize'), 1);
-});
-
 test('a drag, a new move and a closed window end the wait for the drawing', () => {
     for (const change of [
         (d, window) => d.drag(window, () => {}),
@@ -269,7 +253,10 @@ test('a target stays on record until the window has been visible for one second'
 test('a size that the window has not taken yet follows a change of its focus or visibility', () => {
     const change = window => ['appears-focused', 'suspend-state'].forEach(name => window.emit(`notify::${name}`));
     for (const [end, settle] of Object.entries({
-        'the window took a size': (_d, window) => window.emit('size-changed'),
+        'the window took the size': (_d, window) => {
+            Object.assign(window.frame, {width: GEOMETRY.width, height: GEOMETRY.height});
+            window.emit('size-changed');
+        },
         'it was visible for one second': d => d.advance(1000),
         'you dragged it': (d, window) => d.drag(window, () => {}),
         // A window that closes loses the focus first; GNOME aborts if it gets a size then.
@@ -280,6 +267,7 @@ test('a size that the window has not taken yet follows a change of its focus or 
     })) {
         const d = setup();
         const window = d.open();
+        window.draws = false;
         change(window);
         d.place(window, target());
         change(window);
@@ -292,6 +280,27 @@ test('a size that the window has not taken yet follows a change of its focus or 
         d.advance(1);
         assert.equal(window.count('move_resize_frame'), 2, end);
     }
+});
+
+test('an app that answers an older request first is asked again after each drawing', () => {
+    const d = setup();
+    const window = d.open();
+    window.draws = false;
+    d.place(window, target());
+    // GNOME may keep the size of the window meanwhile.
+    window.redraw();
+    d.advance(1);
+    assert.equal(window.count('move_resize_frame'), 2);
+    for (const [width, height, asked] of [[2320, 1248, 3], [GEOMETRY.width, GEOMETRY.height, 3], [640, 480, 3]]) {
+        Object.assign(window.frame, {width, height});
+        window.emit('size-changed');
+        window.redraw();
+        d.advance(1);
+        assert.equal(window.count('move_resize_frame'), asked, `${width}x${height}`);
+        assert.deepEqual(window.calls.at(-1), ['move_resize_frame', 100, 120, 800, 640]);
+    }
+    d.advance(60000);
+    assert.equal(window.texture.handlers.size, 0);
 });
 
 test('a move by you drops the target; a change by the mover or the monitors does not', () => {

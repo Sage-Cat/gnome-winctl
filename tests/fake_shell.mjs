@@ -108,7 +108,8 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.actor = Object.assign(new Emitter(), {
                 meta_window: this,
                 visible: shown,
-                get_texture: () => this.texture,
+                // A new window has none before its first content.
+                get_texture: () => this.content ? this.texture : null,
             });
         }
 
@@ -124,8 +125,6 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
         get_gtk_application_id() { return null; }
         get_sandboxed_app_id() { return null; }
         get_frame_rect() { return {...this.frame}; }
-        // What the app has drawn; it can lag behind the frame.
-        get_buffer_rect() { return {...this.frame, ...this.drawn}; }
         get_monitor() { return this.monitor; }
         get_workspace() { return this.workspace; }
         get_compositor_private() { return this.actor; }
@@ -158,8 +157,12 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.calls.push(['move_resize_frame', x, y, width, height]);
             const resized = width !== this.frame.width || height !== this.frame.height;
             this.frame = this.draws ? {x, y, width, height} : {...this.frame, x, y};
-            if (resized && this.draws)
-                source(laters, () => this.redraw());
+            if (resized && this.draws) {
+                source(laters, () => {
+                    this.emit('size-changed');
+                    this.redraw();
+                });
+            }
         }
 
         maximize() { this.calls.push(['maximize']); this.maximized = 3; }
