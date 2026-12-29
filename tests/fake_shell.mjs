@@ -98,6 +98,7 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             Object.assign(this, {app, type, client, parent, title, workspace, monitor});
             this.frame = size ? {x: 1100, y: 100, width: 600, height: 400} : {x: 0, y: 0, width: 0, height: 0};
             this.content = shown;
+            this.surface = shown || client === WAYLAND;
             this.minimized = false;
             this.maximized = 0;
             this.fullscreen = false;
@@ -108,8 +109,7 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.actor = Object.assign(new Emitter(), {
                 meta_window: this,
                 visible: shown,
-                // A new window has none before its first content.
-                get_texture: () => this.content ? this.texture : null,
+                get_texture: () => this.surface ? this.texture : null,
             });
         }
 
@@ -186,6 +186,14 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.frame = {x: 1100, y: 100, width: 600, height: 400};
             this.content = true;
             this.emit('size-changed');
+        }
+
+        // An X11 window has its size and place before the surface it draws on.
+        drawLate() {
+            this.surface = true;
+            this.actor.emit('child-added');
+            this.content = true;
+            this.redraw();
         }
 
         // The app has drawn the size it was asked for.

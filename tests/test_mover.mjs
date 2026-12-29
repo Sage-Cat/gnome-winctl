@@ -170,6 +170,18 @@ test('a new window is moved once, two steps after it has content', () => {
     assert.equal(window.count('move_resize_frame'), 1);
 });
 
+test('an X11 window that draws after it got its size and place is moved then', () => {
+    const d = setup();
+    const window = d.create({client: X11, size: true});
+    d.place(window, target());
+    window.emit('position-changed');
+    d.advance(5000);
+    assert.equal(window.count('move_resize_frame'), 0, 'it has nothing to show yet');
+    window.drawLate();
+    d.advance(5000);
+    assert.equal(window.count('move_resize_frame'), 1);
+});
+
 test('a waiting move is dropped when you move the window or it closes', () => {
     for (const interrupt of [
         (d, window) => d.drag(window, () => {}),
@@ -300,7 +312,11 @@ test('an app that answers an older request first is asked again after each drawi
         assert.deepEqual(window.calls.at(-1), ['move_resize_frame', 100, 120, 800, 640]);
     }
     d.advance(60000);
-    assert.equal(window.texture.handlers.size, 0);
+    window.redraw();
+    d.advance(1);
+    assert.equal(window.count('move_resize_frame'), 3, 'the target is gone');
+    window.close();
+    assert.equal(window.texture.handlers.size + window.actor.handlers.size, 0);
 });
 
 test('a move by you drops the target; a change by the mover or the monitors does not', () => {
