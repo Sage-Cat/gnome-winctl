@@ -281,7 +281,7 @@ test('a size that the window has not taken yet follows a change of its focus or 
 test('a move by you drops the target; a change by the mover or the monitors does not', () => {
     for (const move of [
         (d, window) => window.change_workspace(d.slot(2)),
-        (d, window) => { window.relocate(2); d.advance(500); },
+        (d, window) => { d.focus(window); window.relocate(2); d.advance(500); },
         (d, window) => d.drag(window, () => {}),
     ]) {
         const d = setup();
@@ -300,6 +300,16 @@ test('a move by you drops the target; a change by the mover or the monitors does
     d.displays(DISPLAYS, [[window, 1]]);
     d.advance(5000);
     assert.ok(d.listed(window).target);
+});
+
+test('an app that draws an older request late does not drop the target', () => {
+    const d = setup();
+    const window = d.open();
+    window.actor.visible = false;
+    d.place(window, target({monitor: RIGHT, state: 'maximized'}));
+    window.relocate(1);
+    d.advance(5000);
+    assert.equal(d.listed(window).target.monitor.serial, 'R');
 });
 
 test('a newer request replaces the target', () => {
