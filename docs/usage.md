@@ -66,8 +66,9 @@ have a workspace of their own, and `close` refuses them as `sticky`.
 A window on a hidden workspace often takes its size only when first shown. Until
 it has been visible for one second (and, if displaced, until its monitor is
 connected), `windows` reports the requested `target` next to the current place.
-If the focus or the visibility changes before the window took its size, GNOME may
-send it the old size again; the mover then asks for the requested one again.
+Until then the mover asks for a size that the window has not taken again: after
+each new drawing, because an app may answer an older request first, and when the
+focus or the visibility changes, because GNOME may send the old size again then.
 A newer request, a move by you and the end of the window drop the target and a
 waiting move. A new window gets the workspace at once, before GNOME shows it.
 Monitor identities that are still unknown when a lease ends count as a missing
