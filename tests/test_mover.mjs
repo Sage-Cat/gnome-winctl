@@ -84,6 +84,22 @@ test('a window that is large enough, has a fixed size or draws through X11 is ma
     }
 });
 
+test('a window that started maximized and has not drawn that size draws anew before it is maximized', () => {
+    const d = setup();
+    const window = d.open();
+    const area = window.workspace.get_work_area_for_monitor(1);
+    Object.assign(window, {maximized: 3, frame: area, draws: false});
+    window.drawn = {width: area.width / 2, height: area.height / 2};
+    d.place(window, target({monitor: MID, state: 'maximized'}));
+    d.advance(60000);
+    assert.deepEqual(window.calls.find(call => call[0] === 'move_resize_frame').slice(3),
+        [area.width - 1, area.height - 1], 'a size that it does not have yet');
+    assert.equal(window.count('maximize'), 0);
+    window.redraw();
+    d.advance();
+    assert.equal(window.count('maximize'), 1);
+});
+
 test('a drag, a new move and a closed window end the wait for the drawing', () => {
     for (const change of [
         (d, window) => d.drag(window, () => {}),

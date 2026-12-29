@@ -124,6 +124,8 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
         get_gtk_application_id() { return null; }
         get_sandboxed_app_id() { return null; }
         get_frame_rect() { return {...this.frame}; }
+        // What the app has drawn; it can lag behind the frame.
+        get_buffer_rect() { return {...this.frame, ...this.drawn}; }
         get_monitor() { return this.monitor; }
         get_workspace() { return this.workspace; }
         get_compositor_private() { return this.actor; }
