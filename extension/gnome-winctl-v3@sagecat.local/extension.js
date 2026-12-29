@@ -752,9 +752,9 @@ export default class GnomeWinCtlExtension extends Extension {
         if (!record.ready || record.moving || record.dragging || this._screenUnavailable() ||
             record.target && !record.target.waiting && window.get_monitor() === record.target.sent)
             return;
-        // While the displays settle, GNOME moves windows about; your shortcuts
-        // move only the focused one.
-        if (this._reconnect.settling && window !== global.display.focus_window)
+        // GNOME moves windows about while the displays settle, and so does an app
+        // that draws an older request late. Your shortcuts move only the focused one.
+        if ((this._reconnect.settling || record.target) && window !== global.display.focus_window)
             return;
         // GNOME may report a moved window before the display change behind it,
         // which then cancels this.
