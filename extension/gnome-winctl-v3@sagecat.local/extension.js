@@ -549,7 +549,8 @@ export default class GnomeWinCtlExtension extends Extension {
             return record;
         record = {
             anchor: null, shown, ready: shown, later: 0, commit: 0,
-            target: null, asked: null, again: 0, growing: null, visible: 0, actor: null, actorSignals: [],
+            target: null, asked: null, again: 0, growing: null, visible: 0, actor: null, texture: null,
+            actorSignals: [],
             dragging: false, dragCancelled: false, moving: false, signals: [],
         };
         this._records.set(window, record);
@@ -563,25 +564,14 @@ export default class GnomeWinCtlExtension extends Extension {
             record.shown = true;
             this._checkReady(window, record);
         });
+        on('notify::appears-focused', () => this._askAgain(window, record));
+        on('notify::suspend-state', () => this._askAgain(window, record));
         on('size-changed', () => {
-            record.asked = null;
+            const {width, height} = window.get_frame_rect();
+            if (width === record.asked?.[2] && height === record.asked[3])
+                record.asked = null;
             this._checkReady(window, record);
         });
-        // Until the window takes the size it was asked for: GNOME may send the old one
-        // again when the focus or the visibility changes, so the request follows it.
-        // Not at once: GNOME aborts if a window that it is closing gets a size.
-        for (const property of ['appears-focused', 'suspend-state']) {
-            on(`notify::${property}`, () => {
-                if (!record.asked || record.again)
-                    return;
-                record.again = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
-                    record.again = 0;
-                    if (record.asked)
-                        window.move_resize_frame(true, ...record.asked);
-                    return GLib.SOURCE_REMOVE;
-                });
-            });
-        }
         on('position-changed', () => this._checkReady(window, record));
         return record;
     }
@@ -598,6 +588,21 @@ export default class GnomeWinCtlExtension extends Extension {
         for (const id of record.signals)
             window.disconnect(id);
         this._records.delete(window);
+    }
+
+    // Until the window takes the size it was asked for, the request follows each new
+    // drawing, because an app may answer an older request first, and each change of
+    // the focus or the visibility, because GNOME may send the old size again then.
+    // Not at once: GNOME aborts if a window that it is closing gets a size.
+    _askAgain(window, record) {
+        if (!record.asked || record.again)
+            return;
+        record.again = global.compositor.get_laters().add(Meta.LaterType.BEFORE_REDRAW, () => {
+            record.again = 0;
+            if (record.asked)
+                window.move_resize_frame(true, ...record.asked);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     // A new window takes a move once it has content and GNOME has given it its
@@ -641,10 +646,10 @@ export default class GnomeWinCtlExtension extends Extension {
         if (record.visible)
             GLib.source_remove(record.visible);
         record.visible = 0;
-        for (const id of record.actorSignals)
-            record.actor.disconnect(id);
+        for (const [object, id] of record.actorSignals)
+            object.disconnect(id);
         record.actorSignals = [];
-        record.actor = null;
+        record.actor = record.texture = null;
         this._stopGrowing(record);
         record.target = null;
         record.asked = null;
@@ -694,13 +699,19 @@ export default class GnomeWinCtlExtension extends Extension {
         if (!record.actor && actor) {
             record.actor = actor;
             record.actorSignals = [
-                actor.connect('notify::visible', () => this._watchTarget(window, record)),
+                [actor, actor.connect('notify::visible', () => this._watchTarget(window, record))],
                 // At Shell shutdown the actor goes before the window.
-                actor.connect('destroy', () => {
+                [actor, actor.connect('destroy', () => {
                     record.actorSignals = [];
-                    record.actor = null;
-                }),
+                    record.actor = record.texture = null;
+                })],
             ];
+        }
+        // A new window has none before its first content.
+        const texture = record.actor?.get_texture();
+        if (!record.texture && texture) {
+            record.texture = texture;
+            record.actorSignals.push([texture, texture.connect('size-changed', () => this._askAgain(window, record))]);
         }
         if (target.waiting || record.growing || this._screenUnavailable() || !record.actor?.visible)
             return;
@@ -1244,14 +1255,9 @@ export default class GnomeWinCtlExtension extends Extension {
             window, target.workspace, target.state === 'minimized', record.shown, monitor.index));
         const {geometry, state} = target;
         const area = workspace.get_work_area_for_monitor(monitor.index);
-        const smaller = (rect, than) => rect.width < than.width || rect.height < than.height;
-        const grows = smaller(window.get_frame_rect(), area);
-        // An app that starts maximized can name that size before it draws it, and
-        // GNOME then keeps a smallest size that can be larger than this monitor.
-        const undrawn = window.get_maximized() &&
-            smaller(window.get_buffer_rect(), workspace.get_work_area_for_monitor(window.get_monitor()));
-        const drawsFirst = (grows || undrawn) && window.resizeable &&
-            window.get_client_type() === Meta.WindowClientType.WAYLAND;
+        const before = window.get_frame_rect();
+        const grows = window.resizeable && window.get_client_type() === Meta.WindowClientType.WAYLAND &&
+            (before.width < area.width || before.height < area.height);
         this._stopGrowing(record);
         record.moving = true;
         try {
@@ -1269,9 +1275,7 @@ export default class GnomeWinCtlExtension extends Extension {
                 window.move_to_monitor(monitor.index);
             window.change_workspace(workspace);
             if (state === 'maximized') {
-                // One pixel less makes sure that a window that need not grow draws again.
-                const less = drawsFirst && !grows ? 1 : 0;
-                record.asked = [area.x, area.y, area.width - less, area.height - less];
+                record.asked = [area.x, area.y, area.width, area.height];
                 window.move_resize_frame(true, ...record.asked);
             } else if (geometry) {
                 const width = Math.min(geometry.width, area.width);
@@ -1282,7 +1286,7 @@ export default class GnomeWinCtlExtension extends Extension {
                     width, height];
                 window.move_resize_frame(true, ...record.asked);
             }
-            if (state === 'maximized' && drawsFirst)
+            if (state === 'maximized' && grows)
                 this._maximizeDrawn(window, record);
             else if (state === 'maximized')
                 window.maximize(Meta.MaximizeFlags.BOTH);
