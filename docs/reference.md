@@ -6,11 +6,17 @@
 
 `PlaceWindow` issues one call sequence in one turn: leave minimized, fullscreen
 or maximized if a state is requested, `change_workspace`, `move_to_monitor`,
-`move_resize_frame` with the work-area-clamped rectangle, then `maximize`,
-`make_fullscreen` or `minimize`. A field that the target lacks leaves that part
-alone. A new window takes the sequence once it has content and GNOME has given it
-its first place, two `CALC_SHOWING` steps after a size or position change. No call
-activates, raises or focuses a window, and nothing reads the result back.
+`move_resize_frame` with the work-area-clamped rectangle (the whole work area
+for a maximized window), then `maximize`, `make_fullscreen` or `minimize`. A
+resizable Wayland window smaller than the work area is maximized only after it
+has drawn its full size: an app without hardware acceleration names a new size
+one drawing too early, and GNOME would keep the window's clickable area at the
+old one. A late drawing of its previous monitor does not count. Until then
+`target` reports the requested state. A field that the target lacks leaves that
+part alone. A new window takes the sequence once it has content and GNOME has
+given it its first place, two `CALC_SHOWING` steps after a size or position
+change. No call activates, raises or focuses a window, and nothing reads the
+result back.
 
 ## Monitor identity and reconnect
 
