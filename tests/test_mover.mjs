@@ -37,6 +37,19 @@ test('each saved state is one call sequence and nothing follows it', () => {
     }
 });
 
+test('a shown window keeps its target for one second in each state', () => {
+    for (const state of ['normal', 'maximized', 'fullscreen']) {
+        const d = setup();
+        const window = d.open();
+        window.visible(true);
+        for (const place of ['a new place', 'the place it has']) {
+            d.place(window, target({state}));
+            d.advance(1001);
+            assert.equal(d.listed(window).target, undefined, `${state}, ${place}`);
+        }
+    }
+});
+
 test('a window that grows is maximized only after it has drawn its full size', () => {
     const d = setup();
     const window = d.open();
@@ -246,7 +259,7 @@ test('the reconnect pass applies the target of a displaced window once', () => {
 test('a target stays on record until the window has been visible for one second', () => {
     const d = setup();
     const window = d.open({on: 1});
-    window.actor.visible = false;
+    window.visible(false);
     d.place(window, target({monitor: RIGHT}));
     d.advance(60000);
     assert.equal(d.listed(window).target.workspace, 'Study');
@@ -269,7 +282,7 @@ test('a size that the window has not taken yet follows a change of its focus or 
             Object.assign(window.frame, {width: GEOMETRY.width, height: GEOMETRY.height});
             window.emit('size-changed');
         },
-        'it was visible for one second': d => d.advance(1000),
+        'it was visible for ten seconds': d => d.advance(10000),
         'you dragged it': (d, window) => d.drag(window, () => {}),
         // A window that closes loses the focus first; GNOME aborts if it gets a size then.
         'it closed': (_d, window) => {
@@ -319,6 +332,23 @@ test('an app that answers an older request first is asked again after each drawi
     assert.equal(window.texture.handlers.size + window.actor.handlers.size, 0);
 });
 
+test('a busy window behind others is still asked for its size when it comes to the front', () => {
+    const d = setup();
+    const window = d.open();
+    window.draws = false;
+    window.visible(false);
+    d.place(window, target());
+    d.advance(60000);
+    window.visible(true);
+    d.advance(9000);
+    const asked = window.count('move_resize_frame');
+    window.redraw();
+    d.advance(1);
+    assert.equal(window.count('move_resize_frame'), asked + 1, 'after a drawing of an older request');
+    d.advance(1000);
+    assert.equal(d.listed(window).target, undefined);
+});
+
 test('a move by you drops the target; a change by the mover or the monitors does not', () => {
     for (const move of [
         (d, window) => window.change_workspace(d.slot(2)),
@@ -327,7 +357,7 @@ test('a move by you drops the target; a change by the mover or the monitors does
     ]) {
         const d = setup();
         const window = d.open();
-        window.actor.visible = false;
+        window.visible(false);
         d.place(window, target());
         d.advance(60000);
         assert.ok(d.listed(window).target);
@@ -336,7 +366,7 @@ test('a move by you drops the target; a change by the mover or the monitors does
     }
     const d = setup();
     const window = d.open();
-    window.actor.visible = false;
+    window.visible(false);
     d.place(window, target());
     d.displays(DISPLAYS, [[window, 1]]);
     d.advance(5000);
@@ -346,7 +376,7 @@ test('a move by you drops the target; a change by the mover or the monitors does
 test('an app that draws an older request late does not drop the target', () => {
     const d = setup();
     const window = d.open();
-    window.actor.visible = false;
+    window.visible(false);
     d.place(window, target({monitor: RIGHT, state: 'maximized'}));
     window.relocate(1);
     d.advance(5000);
@@ -356,7 +386,7 @@ test('an app that draws an older request late does not drop the target', () => {
 test('a newer request replaces the target', () => {
     const d = setup();
     const window = d.open();
-    window.actor.visible = false;
+    window.visible(false);
     d.place(window, target());
     d.place(window, {workspace: 'Games'});
     assert.deepEqual(plain(d.listed(window).target), {workspace: 'Games'});

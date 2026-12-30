@@ -105,10 +105,10 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.calls = [];
             this.draws = true;
             this.resizeable = true;
+            this.suspend_state = shown ? 1 : 2;
             this.texture = Object.assign(new Emitter(), {get_texture: () => this.content ? {} : null});
             this.actor = Object.assign(new Emitter(), {
                 meta_window: this,
-                visible: shown,
                 get_texture: () => this.surface ? this.texture : null,
             });
         }
@@ -155,6 +155,10 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
 
         move_resize_frame(_user, x, y, width, height) {
             this.calls.push(['move_resize_frame', x, y, width, height]);
+            this.resize({x, y, width, height});
+        }
+
+        resize({x, y, width, height}) {
             const resized = width !== this.frame.width || height !== this.frame.height;
             this.frame = this.draws ? {x, y, width, height} : {...this.frame, x, y};
             if (resized && this.draws) {
@@ -167,7 +171,11 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
 
         maximize() { this.calls.push(['maximize']); this.maximized = 3; }
         unmaximize() { this.calls.push(['unmaximize']); this.maximized = 0; }
-        make_fullscreen() { this.calls.push(['make_fullscreen']); this.fullscreen = true; }
+        make_fullscreen() {
+            this.calls.push(['make_fullscreen']);
+            this.fullscreen = true;
+            this.resize(Main.layoutManager.monitors[this.monitor]);
+        }
         unmake_fullscreen() { this.calls.push(['unmake_fullscreen']); this.fullscreen = false; }
         minimize() { this.calls.push(['minimize']); this.minimized = true; this.emit('notify::minimized'); }
         unminimize() { this.calls.push(['unminimize']); this.minimized = false; this.emit('notify::minimized'); }
@@ -204,9 +212,10 @@ export function desktop({workspaces = ['Main', 'Study', 'Games'], displays = DIS
             this.emit('shown');
         }
 
+        // On a hidden workspace, minimized or covered by other windows: not visible.
         visible(value) {
-            this.actor.visible = value;
-            this.actor.emit('notify::visible');
+            this.suspend_state = value ? 1 : 2;
+            this.emit('notify::suspend-state');
         }
 
         close() {
