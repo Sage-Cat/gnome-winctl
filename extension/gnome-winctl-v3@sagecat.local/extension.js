@@ -976,10 +976,9 @@ export default class GnomeWinCtlExtension extends Extension {
         const parents = transientParents(windows);
         return [...listed].map(window => {
             const record = this._records?.get(window);
-            // The monitor a save should keep: not connected, or about to get its window back.
-            const anchored = record?.anchor && monitorForAnchor(record.anchor, monitors);
-            const away = record?.anchor && (!anchored ||
-                this._reconnect.pending && anchored.index !== window.get_monitor());
+            // The monitor a save should keep: not connected, or its window is not back yet.
+            const away = record?.anchor &&
+                monitorForAnchor(record.anchor, monitors)?.index !== window.get_monitor();
             const intent = away ? captureMonitorIntent(record.anchor) : null;
             const {workspace, monitor, geometry, state} = record?.target ?? {};
             return {
