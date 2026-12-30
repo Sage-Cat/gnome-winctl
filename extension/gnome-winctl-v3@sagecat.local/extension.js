@@ -82,6 +82,9 @@ const CAPABILITIES = [
 const TOPOLOGY_EVENT_GRACE_MS = 500;
 const RECONNECT_SETTLE_MS = 1500;
 const TARGET_VISIBLE_MS = 1000;
+const SIZE_VISIBLE_MS = 10000;
+// Meta.WindowSuspendState is not exported. Hidden and covered windows are not active.
+const SUSPEND_STATE_ACTIVE = 1;
 const WINDOW_STATES = ['normal', 'maximized', 'fullscreen', 'minimized'];
 const UNCONSTRAINED_GRAB_FLAG = 1024;
 const MOVE_GRABS = new Set([Meta.GrabOp.MOVING, Meta.GrabOp.KEYBOARD_MOVING]);
@@ -549,7 +552,7 @@ export default class GnomeWinCtlExtension extends Extension {
             return record;
         record = {
             anchor: null, shown, ready: shown, later: 0, commit: 0,
-            target: null, asked: null, again: 0, growing: null, visible: 0, actor: null, actorSignals: [],
+            target: null, asked: null, again: 0, growing: null, visible: 0, actorSignals: [],
             dragging: false, dragCancelled: false, moving: false, signals: [],
         };
         this._records.set(window, record);
@@ -564,11 +567,16 @@ export default class GnomeWinCtlExtension extends Extension {
             this._checkReady(window, record);
         });
         on('notify::appears-focused', () => this._askAgain(window, record));
-        on('notify::suspend-state', () => this._askAgain(window, record));
+        on('notify::suspend-state', () => {
+            this._askAgain(window, record);
+            this._watchTarget(window, record);
+        });
         on('size-changed', () => {
             const {width, height} = window.get_frame_rect();
-            if (width === record.asked?.[2] && height === record.asked[3])
+            if (width === record.asked?.[2] && height === record.asked[3]) {
                 record.asked = null;
+                this._watchTarget(window, record);
+            }
             this._checkReady(window, record);
         });
         on('position-changed', () => this._checkReady(window, record));
@@ -578,7 +586,7 @@ export default class GnomeWinCtlExtension extends Extension {
 
     // An X11 window may get the surface it draws on after its size and its place.
     _watchActor(window, record) {
-        const actor = record.actor = window.get_compositor_private();
+        const actor = window.get_compositor_private();
         const on = (object, signal, callback) => record.actorSignals.push([object, object.connect(signal, callback)]);
         let texture = null;
         const watchTexture = () => {
@@ -594,11 +602,9 @@ export default class GnomeWinCtlExtension extends Extension {
             watchTexture();
             this._checkReady(window, record);
         });
-        on(actor, 'notify::visible', () => this._watchTarget(window, record));
         // At Shell shutdown the actor goes before the window.
         on(actor, 'destroy', () => {
             record.actorSignals = [];
-            record.actor = null;
         });
         watchTexture();
     }
@@ -711,16 +717,21 @@ export default class GnomeWinCtlExtension extends Extension {
         record.growing = growing;
     }
 
-    // A window on a hidden workspace often takes its size only when first shown,
-    // so the target stays on record until the window was visible for a second.
+    // A window on a hidden workspace or behind others often takes its size only when
+    // first shown, so the target stays on record until it was visible for a second.
+    // A busy app gets ten to take its size.
     _watchTarget(window, record) {
         if (record.visible)
             GLib.source_remove(record.visible);
         record.visible = 0;
         const target = record.target;
-        if (!target || target.waiting || record.growing || this._screenUnavailable() || !record.actor?.visible)
+        if (!target || target.waiting || record.growing || this._screenUnavailable() ||
+            window.suspend_state !== SUSPEND_STATE_ACTIVE)
             return;
-        record.visible = this._timeout(GLib.PRIORITY_DEFAULT, TARGET_VISIBLE_MS, () => {
+        const {x, y, width, height} = window.get_frame_rect();
+        const there = !record.asked || [x, y, width, height].every((value, index) => value === record.asked[index]);
+        const limit = there ? TARGET_VISIBLE_MS : SIZE_VISIBLE_MS;
+        record.visible = this._timeout(GLib.PRIORITY_DEFAULT, limit, () => {
             record.visible = 0;
             if (this._screenUnavailable())
                 return GLib.SOURCE_REMOVE;
@@ -1295,10 +1306,12 @@ export default class GnomeWinCtlExtension extends Extension {
                 this._maximizeDrawn(window, record);
             else if (state === 'maximized')
                 window.maximize(Meta.MaximizeFlags.BOTH);
-            else if (state === 'fullscreen')
-                window.make_fullscreen();
             else if (state === 'minimized')
                 window.minimize();
+            else if (state === 'fullscreen') {
+                record.asked = [monitor.x, monitor.y, monitor.width, monitor.height];
+                window.make_fullscreen();
+            }
         } finally {
             record.moving = false;
         }
