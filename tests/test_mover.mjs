@@ -392,6 +392,19 @@ test('a newer request replaces the target', () => {
     assert.deepEqual(plain(d.listed(window).target), {workspace: 'Games'});
 });
 
+test('a save keeps the monitor of a hidden window that has not moved back yet', () => {
+    const d = setup();
+    const window = d.open({on: 1});
+    window.visible(false);
+    window.move_to_monitor = () => {};
+    d.displays(DISPLAYS.slice(0, 2), [[window, 0]]);
+    d.advance(5000);
+    assert.equal(d.listed(window).monitor, 0);
+    assert.equal(d.listed(window).monitor_intent.serial, 'M');
+    window.relocate(1);
+    assert.equal(d.listed(window).monitor_intent, undefined);
+});
+
 test('after a reconnect each displaced window moves back once, on every workspace', () => {
     const d = setup();
     const shown = d.open({monitor: 2});
