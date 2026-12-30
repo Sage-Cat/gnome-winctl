@@ -35,9 +35,9 @@ an older request late. After `monitors-changed` the displays settle for 1.5 s;
 then one pass, after any restore lease and while the screen is unlocked, moves
 each window off its anchor back once. A displaced move gets its whole target in
 that pass if the window still has the state and size the mover gave it.
-`GetState` and `ListWindows` report `monitor_intent` while the anchor's monitor
-is not connected or a pass will move the window back; the CLI also adds the
-observed `monitor_identity`. `monitor_policy.recovery_active` covers only the
+`GetState` and `ListWindows` report `monitor_intent` while the window is not on
+its anchor's monitor: that one is not connected, or a hidden window has yet to
+draw there; the CLI also adds the observed `monitor_identity`. `monitor_policy.recovery_active` covers only the
 settle time.
 
 ## D-Bus API
