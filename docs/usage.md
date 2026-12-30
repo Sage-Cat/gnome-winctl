@@ -63,8 +63,9 @@ have a workspace of their own, and `close` refuses them as `sticky`.
 | `displaced` | the monitor is not connected; the window goes to the primary one and moves to its own monitor when that connects |
 | `failed` | no window or more than one matches, or the workspace does not exist |
 
-A window on a hidden workspace often takes its size only when first shown. Until
-it has been visible for one second (and, if displaced, until its monitor is
+A window on a hidden workspace, or fully covered by others, often takes its size
+only when it comes to the front. Until it has been visible for one second (up to
+ten if it does not take its size; if displaced, also until its monitor is
 connected), `windows` reports the requested `target` next to the current place.
 Until then the mover asks for a size that the window has not taken again: after
 each new drawing, because an app may answer an older request first, and when the

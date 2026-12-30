@@ -20,7 +20,9 @@ monitor recovery, so two independent components do not compete to move windows.
 The mover moves every window once. A request is answered at once; the calls
 follow immediately or once GNOME can take them. Nothing checks the result,
 repeats a move or activates a workspace. The requested target stays listed until
-the window has been visible for a second, so a save can record it. Placement
+the window has been visible for a second (up to ten if it does not take its
+size), so a save can record it. A covered window does not count as visible.
+Placement
 checks exist only in the integration tests.
 
 The service does not launch applications or save their contents. Session managers
